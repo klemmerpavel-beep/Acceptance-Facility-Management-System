@@ -21,10 +21,10 @@ import { NewLeadSheet } from "./NewLeadSheet.js";
 import { PLANNED_SECTIONS, SECTIONS, type Section } from "./sections.js";
 import { Documents } from "./Documents.js";
 import { Settings } from "./Settings.js";
+import { ClientGuide } from "./ClientGuide.js";
 import { useModalDialog } from "./modal.js";
 import { MoreMenu, type ПунктЕщё } from "./MoreMenu.js";
 import { адрес, простойЩелчок, разобрать, type Вкладка, type ОтборАдреса } from "./route.js";
-import { FirstLogin } from "./FirstLogin.js";
 import { FeedbackButton } from "./FeedbackButton.js";
 import { FeedbackScreen } from "./FeedbackScreen.js";
 
@@ -114,9 +114,10 @@ export function App({ замечанияВПродукте = true }: { заме�
       запрос нового уже не показал бы (решение допроса Э8-2). */
   const [очередьЗаказчика, setОчередьЗаказчика] = useState<Inbox | null>(null);
   const [ошибкаОчереди, setОшибкаОчереди] = useState<string | null>(null);
-  /* Экран первого входа заказчика (этап Э8, ДР-11): `seenAt === null`
-      в очереди означает, что заказчик ещё не заходил. */
-  const [firstLoginOpen, setFirstLoginOpen] = useState(false);
+  /* Экран «Как пользоваться» заказчика (ДР-11): сам — при первом входе,
+     пока отметки захода нет; повторно — из «Ещё». */
+  const [памятка, setПамятка] = useState<"первый" | "повтор" | null>(null);
+>>>>>>> upstream/claude/e8-hod-kazhdoy-roli-dr12
   /** Следующая запись адреса заменяет текущую, а не добавляется: первый
    *  адрес сеанса и адрес, поправленный после разбора. */
   const заменитьАдрес = useRef(true);
@@ -155,7 +156,7 @@ export function App({ замечанияВПродукте = true }: { заме�
         const demoInbox = data["inbox-client"] as { items: unknown[]; seenAt: string | null } | undefined;
         if (demoInbox) {
           setОчередьЗаказчика(demoInbox as unknown as Inbox);
-          if (demoInbox.seenAt === null) { setFirstLoginOpen(true); }
+          if (demoInbox.seenAt === null) setПамятка("первый");
         }
         return;
       }
@@ -216,8 +217,13 @@ export function App({ замечанияВПродукте = true }: { заме�
         void fetchInbox()
           .then((очередь) => {
             setОчередьЗаказчика(очередь);
-            if (очередь.seenAt === null) { setFirstLoginOpen(true); }
-            else { return markInboxSeen(); }
+<<<<<<< HEAD
+            if (очередь.seenAt === null) setПамятка("первый");
+            return markInboxSeen();
+=======
+            if (очередь.seenAt === null) setПамятка("первый");
+            return markInboxSeen();
+>>>>>>> upstream/claude/e8-hod-kazhdoy-roli-dr12
           })
           .catch((cause: unknown) => {
             /* Таймаут или 502 от Render — не пугаем пользователя,
@@ -407,9 +413,10 @@ export function App({ замечанияВПродукте = true }: { заме�
       внутренняя работа компании, а не сведения о его объекте. */
   const ещё: readonly ПунктЕщё[] = state.user.role === "CLIENT"
     ? [
-        { label: "Как пользоваться", onSelect: () => { setFirstLoginOpen(true); } },
-        { label: "Выйти", onSelect: () => { void logout().then(load); } },
-      ]
+      { label: "Как пользоваться", onSelect: () => { setПамятка("повтор"); } },
+      { label: "Выйти", onSelect: () => { void logout().then(load); } },
+    ]
+>>>>>>> upstream/claude/e8-hod-kazhdoy-roli-dr12
     : [...служебные, { label: "Выйти", onSelect: () => { void logout().then(load); } }];
 
   const header = (
@@ -524,30 +531,6 @@ export function App({ замечанияВПродукте = true }: { заме�
     </nav>
   );
 
-  if (opened !== null) {
-    return (
-      <>
-        {header}
-        <ProjectCard
-          key={opened.code}
-          project={opened}
-          user={state.user}
-          units={state.units}
-          today={today}
-          откуда={разделы.find((item) => item.key === section)?.label ?? "Проекты"}
-          tab={вкладка}
-          onTab={(next) => { setОтбор(null); setВкладка(next); }}
-          отбор={отбор}
-          onСброситьОтбор={() => { setОтбор(null); }}
-          очередь={state.user.role === "CLIENT" ? { inbox: очередьЗаказчика, error: ошибкаОчереди } : null}
-          onBack={() => { setОтбор(null); setOpened(null); }}
-          onChanged={replaceProject}
-        />
-        {tabbar}
-      </>
-    );
-  }
-
   /**
    * Обложка раздела: название организации крошкой и заголовок.
    *
@@ -589,6 +572,52 @@ export function App({ замечанияВПродукте = true }: { заме�
     </div>
   );
 
+  /* Памятка заказчика стоит поверх раздела и объекта: «Перейти к объекту»
+     открывает его единственный объект, а при нескольких — их перечень. */
+  if (памятка !== null && state.user.role === "CLIENT") {
+    return (
+      <>
+        {header}
+        {cover(памятка === "первый" ? "Добро пожаловать в «Приёмку»" : "Как пользоваться «Приёмкой»", ["Проекты"])}
+        <ClientGuide
+          projects={state.projects}
+          onOpen={() => {
+            setПамятка(null);
+            const [один, ...прочие] = state.projects;
+            if (один !== undefined && прочие.length === 0) открыть(один);
+            else go("projects");
+          }}
+        />
+        {tabbar}
+      </>
+    );
+  }
+
+  if (opened !== null) {
+    return (
+      <>
+        {header}
+        <ProjectCard
+          key={opened.code}
+          project={opened}
+          user={state.user}
+          units={state.units}
+          today={today}
+          откуда={разделы.find((item) => item.key === section)?.label ?? "Проекты"}
+          tab={вкладка}
+          onTab={(next) => { setОтбор(null); setВкладка(next); }}
+          отбор={отбор}
+          onСброситьОтбор={() => { setОтбор(null); }}
+          очередь={state.user.role === "CLIENT" ? { inbox: очередьЗаказчика, error: ошибкаОчереди } : null}
+          onBack={() => { setОтбор(null); setOpened(null); }}
+          onChanged={replaceProject}
+        />
+        {tabbar}
+      </>
+    );
+  }
+
+
   /** Заведённый объект встаёт в список и открывается сразу: подтверждение
    *  действия — это сама запись на экране, а не всплывающее сообщение. */
   const projectAdded = (created: ProjectSummary): void => {
@@ -612,18 +641,17 @@ export function App({ замечанияВПродукте = true }: { заме�
               {завести("объект")}
             </button>
           ) : null)}
-          {/* Заказчик без отметки захода видит экран первого входа вместо
-              списка объектов (этап Э8, ДР-11). */}
-          {state.user.role === "CLIENT" && firstLoginOpen ? (
-            <FirstLogin
-              user={state.user}
-              project={state.projects[0] ?? null}
-              onContinue={() => {
-                setFirstLoginOpen(false);
-                if (state.projects[0] !== undefined) открыть(state.projects[0]);
-              }}
-              onHowTo={() => { /* "Как пользоваться" — тот же экран, повторно */ }}
-            />
+          {/* Заказчик без отметки захода видит экран «Как пользоваться» вместо
+              списка объектов (ДР-11). */}
+          {state.user.role === "CLIENT" && памятка !== null && state.projects.length === 0 ? (
+            <main className="container stack stack--loose">
+              <div className="empty">
+                <p className="empty__title">У вас пока нет объектов</p>
+                <p className="empty__text">
+                  Обратитесь к руководителю, чтобы вас пригласили.
+                </p>
+              </div>
+            </main>
           ) : (
             <main className="container stack stack--loose">
               <ProjectList

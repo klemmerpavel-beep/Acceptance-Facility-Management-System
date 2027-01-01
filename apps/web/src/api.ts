@@ -1,6 +1,7 @@
 import type {
-  CurrentUser, DocumentTemplate, Inbox, InboxSeen, InviteIssued, InviteUser, IssuedDocument, PersonRow,
-  ProjectSummary, ProjectFile, SaveTemplate, TemplateRow,
+  CurrentUser, DocumentTemplate, Inbox, InboxSeen, InviteIssued, OrganizationContacts, InviteUser, IssuedDocument, PersonRow,
+  ProjectSummary, SaveTemplate, TemplateRow,
+>>>>>>> upstream/claude/e8-hod-kazhdoy-roli-dr12
 } from "@priyomka/contracts";
 import {
   clientRowSchema, closedTranchesSchema, currentUserSchema, dashboardSchema, estimateViewSchema, eventSchema,
@@ -9,7 +10,7 @@ import {
   actListSchema, actViewSchema,
   blueprintRowSchema, blueprintViewSchema,
   documentTemplateSchema, issuedDocumentSchema, templateRowSchema,
-  inviteIssuedSchema, personRowSchema, inboxSchema, inboxSeenSchema,
+  inviteIssuedSchema, personRowSchema, inboxSchema, inboxSeenSchema, organizationContactsSchema,
   leadCardSchema, measureViewSchema, repairTypeSchema,
   organizationSchema, projectFactsSchema, projectFileSchema, projectSummarySchema, smsCodeIssuedSchema, unitSchema, workerRowSchema,
   workStageSchema, acceptanceViewSchema, trancheViewSchema, accountingViewSchema, crewControlViewSchema,
@@ -124,6 +125,10 @@ export const confirmSmsCode = (phone: string, code: string): Promise<{ ok: true 
 
 export const fetchOrganization = (): Promise<Organization> =>
   request("/organization", organizationSchema);
+
+/** Как связаться с организацией — экран первого входа заказчика (ДР-11). */
+export const fetchOrganizationContacts = (): Promise<OrganizationContacts> =>
+  request("/organization/contacts", organizationContactsSchema);
 
 export const saveOrganization = (patch: UpdateOrganization): Promise<Organization> =>
   request("/organization", organizationSchema, { ...json(patch), method: "PATCH" });
