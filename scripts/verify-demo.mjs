@@ -641,6 +641,65 @@ await page.waitForTimeout(800);
   }
 }
 
+/* --- Фиксация подписанного акта и поправка (этап Э9, ДР-3) ------------------
+   Двойник держит подпись и поправку в памяти вкладки, как сервер — в базе:
+   отметка подписания фиксирует акт, лист поправки не отправляется без
+   причины, записанная поправка встаёт в историю подписанного акта. */
+{
+  await page.goto(`${BASE}/#home`, { waitUntil: "networkidle" });
+  await page.waitForTimeout(400);
+  await page.click('.demorole .segmented__option:has-text("Руководитель")');
+  await page.waitForTimeout(600);
+  await page.goto(`${BASE}/#R-99/documents`, { waitUntil: "networkidle" });
+  await page.waitForTimeout(700);
+  const дата = page.locator('.acts-screen .record input[type="date"]').first();
+  if ((await дата.count()) === 0) {
+    note("ДР-3", "демонстрация: у неподписанного акта нет поля даты подписания");
+  } else {
+    await дата.fill("2026-09-12");
+    await page.waitForTimeout(600);
+    await page.locator('.acts-screen .record button:has-text("Открыть акт")').first().click();
+    await page.waitForTimeout(700);
+    if ((await page.locator('.acts-screen [role="note"]').filter({ hasText: "зафиксирован" }).count()) === 0) {
+      note("ДР-3", "демонстрация: подписанный акт не назван зафиксированным");
+    }
+    const орган = page.locator('.acts-screen button:has-text("Оформить поправку")');
+    if ((await орган.count()) === 0) {
+      note("ДР-3", "демонстрация: у подписанного акта нет органа «Оформить поправку»");
+    } else {
+      await орган.first().click();
+      const лист = page.locator('.sheet[aria-label="Поправка к акту"]');
+      await лист.waitFor({ timeout: 5000 }).catch(() => note("ДР-3", "демонстрация: лист поправки не открылся"));
+      const записать = лист.locator('button:has-text("Записать поправку")');
+      if ((await записать.count()) > 0 && await записать.isEnabled()) {
+        note("ДР-3", "демонстрация: поправка доступна без причины");
+      }
+      const цена = лист.locator('label:has-text("Цена") input');
+      const было = await цена.inputValue().catch(() => "1");
+      await цена.fill(String(Math.max(1, Number.parseInt(было, 10) - 1))).catch(() => undefined);
+      await лист.locator('label:has-text("Причина") input').fill("Демонстрация: цена по договору").catch(() => undefined);
+      await page.waitForTimeout(200);
+      if ((await записать.count()) > 0 && await записать.isEnabled()) {
+        await записать.click();
+        await page.waitForTimeout(800);
+        const история = await page.locator('.acts-screen [role="note"] li').allTextContents();
+        if (!история.some((строка) => строка.includes("Демонстрация: цена по договору"))) {
+          note("ДР-3", "демонстрация: записанная поправка не встала в историю подписанного акта");
+        }
+      } else {
+        const текст = (await лист.innerText().catch(() => "")) ?? "";
+        if (!текст.includes("открытого транша у объекта нет")) {
+          note("ДР-3", "демонстрация: поправка с причиной недоступна, и лист не называет причину");
+        }
+        await лист.locator('.btn--text:has-text("Отмена")').click().catch(() => undefined);
+      }
+    }
+  }
+  /* Подпись и поправка живут в памяти вкладки: перезагрузка возвращает
+     двойник к слепку, и следующие проверки видят акт неподписанным. */
+  await page.reload({ waitUntil: "networkidle" });
+}
+
 /* --- Значки доказательности (этап Э8, ДР-7) ---------------------------------
    Пакеты приёмки и чеки R-99 в слепке — со снимками: значок у каждой строки. */
 {
@@ -758,6 +817,63 @@ await page.waitForTimeout(800);
     }
   }
   console.log(`ДР-1: очередь демонстрации — пунктов ${сверено.join(", ")}; числа сверены с полосой отбора и экраном`);
+}
+
+/* --- Площадь стен за вычетом проёмов (этап Э11, шаг 1) ----------------------
+   Двойник считает обмер тем же доменом, что сервер: 262,95 без вычета и
+   227,52 за вычетом проёмов по объекту, 47,52 и 43,74 у спальни. Внесённое
+   в демонстрации помещение с проёмами больше стен даёт ноль и предупреждение,
+   а не минус и не отказ. */
+{
+  await page.goto(`${BASE}/#home`, { waitUntil: "networkidle" });
+  await page.waitForTimeout(400);
+  await page.click('.demorole .segmented__option:has-text("Руководитель")');
+  await page.waitForTimeout(600);
+  await page.goto(`${BASE}/#R-99/measure`, { waitUntil: "networkidle" });
+  await page.waitForSelector(".measure__item", { timeout: 8000 }).catch(() => undefined);
+  const общее = (await page.locator(".spec").first().innerText().catch(() => "")) ?? "";
+  if (!/Площадь стен\s*262,95\u00A0м²/u.test(общее) || !/Площадь стен нетто\s*227,52\u00A0м²/u.test(общее)) {
+    note("Э11 стены", `демонстрация: в «Общем» нет обеих площадей стен — «${общее.replace(/\n/g, " · ")}»`);
+  }
+  await page.locator('.measure__item:has-text("Спальня")').first().click().catch(() => undefined);
+  await page.waitForTimeout(200);
+  const спальня = (await page.locator(".measure .spec--inv").first().innerText().catch(() => "")) ?? "";
+  if (!/Площадь стен нетто\s*43,74\u00A0м²/u.test(спальня)) {
+    note("Э11 стены", `демонстрация: у спальни нет «Площадь стен нетто 43,74 м²» — «${спальня.replace(/\n/g, " · ")}»`);
+  }
+  const внести = page.locator('button:has-text("Добавить помещение")').first();
+  if ((await внести.count()) > 0) {
+    await внести.click();
+    await page.waitForSelector(".sheet input", { timeout: 5000 }).catch(() => undefined);
+    const поля = page.locator(".sheet input");
+    await поля.nth(0).fill("Тамбур демонстрации");
+    await поля.nth(1).fill("1");
+    await поля.nth(2).fill("1,2");
+    await поля.nth(3).fill("1,2");
+    await поля.nth(4).fill("2,5");
+    const двери = page.locator('.sheet fieldset.openings:has(legend:text-is("Двери")) input');
+    await двери.nth(0).fill("2");
+    await двери.nth(1).fill("3,2");
+    await page.waitForTimeout(200);
+    const лист = (await page.locator(".sheet").innerText().catch(() => "")) ?? "";
+    if (!лист.includes("больше площади его стен") || !/Площадь стен нетто\s*0,00\u00A0м²/u.test(лист)) {
+      note("Э11 стены", "демонстрация: при проёмах больше стен лист помещения не показал ноль и предупреждение");
+    }
+    await page.locator('.sheet button:has-text("Добавить помещение")').click().catch(() => undefined);
+    await page.waitForTimeout(600);
+    const послеВнесения = (await page.locator(".spec").first().innerText().catch(() => "")) ?? "";
+    if (!/Площадь стен\s*265,95\u00A0м²/u.test(послеВнесения) || !/Площадь стен нетто\s*227,52\u00A0м²/u.test(послеВнесения)) {
+      note("Э11 стены", `демонстрация: после тамбура итоги «${послеВнесения.replace(/\n/g, " · ")}» вместо 265,95 и 227,52`);
+    }
+    await page.locator('.measure__item:has-text("Тамбур демонстрации")').first().click().catch(() => undefined);
+    await page.waitForTimeout(200);
+    if ((await page.locator('[role="note"]').filter({ hasText: "больше площади его стен" }).count()) === 0) {
+      note("Э11 стены", "демонстрация: под карточкой тамбура нет предупреждения о проёмах больше стен");
+    }
+  }
+  /* Внесённое живёт в памяти вкладки: перезагрузка возвращает двойник к слепку. */
+  await page.reload({ waitUntil: "networkidle" });
+  console.log("Э11: площадь стен за вычетом проёмов в демонстрации проверена");
 }
 
 /* --- Манифест приложения (этап Э8, ДР-12) -------------------------------------

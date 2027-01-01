@@ -11,6 +11,15 @@ import { launchOptions, browserSource } from "./browser.mjs";
 import { fileURLToPath } from "node:url";
 import { mkdirSync, readFileSync } from "node:fs";
 
+/* Пояс организации стенда (`apps/api/prisma/seed.mjs`, поле timeZone). Сервер
+   считает «сегодня» днём организации, формы — местным днём браузера (K10), а
+   человек, который ведёт объект, работает в поясе организации. Браузер стенда
+   без пояса живёт в UTC, и с 21:00 до 24:00 UTC форма платежа подставляла
+   вчерашний по Москве день: сервер отказывал «Платёж раньше открытия транша»,
+   и обход падал, не найдя дефекта продукта. Пояс задаётся процессу целиком —
+   браузер наследует его окружение, и ожидания обхода считаются в том же дне. */
+process.env.TZ = "Europe/Moscow";
+
 const BASE = process.env.BASE ?? "http://127.0.0.1:5173";
 /* Сервер спрашивается напрямую там, где нужна ссылка входа: выдаёт её он,
    и класть этот путь через клиента значило бы проверять заодно проксирование. */
@@ -2110,6 +2119,8 @@ if ((await page.locator(".estimate__act .btn--text").count()) === 0) {
       name: позиция.name,
       room: позиция.room.name,
       floorArea: комната?.floorArea ?? null,
+      wallArea: комната?.wallArea ?? null,
+      wallAreaNet: комната?.wallAreaNet ?? null,
       объект: обмер.totals?.floorArea ?? null,
     };
   });
@@ -2152,6 +2163,47 @@ if ((await page.locator(".estimate__act .btn--text").count()) === 0) {
             `подстановка помещения «${позицияСПомещением.room}» предложила «${площадь?.trim()}»`
             + ` вместо ${ожидалось} м²: берётся итог по объекту, а не величина помещения`);
         }
+
+        /* Этап Э11, шаг 1: третья строка «площадь стен нетто» — слово
+           решения заказчика 07.11.2026 — рядом с прежней «площадью стен»,
+           брутто. Нажатие подставляет величину помещения и называет
+           источник словами и тем же числом, что легло в поле. */
+        const вЧисло = (тысячные) => (Number(тысячные) / 1000)
+          .toFixed(3).replace(/0+$/, "").replace(/\.$/, "").replace(".", ",");
+        const нетто = подписи.find((подпись) => подпись.toLowerCase().includes("площадь стен нетто"));
+        const брутто = подписи.find((подпись) => подпись.trim().toLowerCase().startsWith("площадь стен")
+          && !подпись.includes("нетто"));
+        if (нетто === undefined) {
+          note("стены за вычетом проёмов", `позиции в м² не предложена «площадь стен нетто»: ${подписи.join(" | ")}`);
+        } else if (!нетто.replace(/\s|\u00A0/g, "").includes(вЧисло(позицияСПомещением.wallAreaNet))) {
+          note("стены за вычетом проёмов",
+            `подстановка «${нетто.trim()}» вместо ${вЧисло(позицияСПомещением.wallAreaNet)} у помещения «${позицияСПомещением.room}»`);
+        }
+        if (брутто === undefined || !брутто.replace(/\s|\u00A0/g, "").includes(вЧисло(позицияСПомещением.wallArea))) {
+          note("стены за вычетом проёмов", `прежняя «площадь стен» без вычета проёмов пропала или изменилась: «${брутто?.trim()}»`);
+        }
+        if (нетто !== undefined) {
+          await поПомещению.locator(".btn").filter({ hasText: "площадь стен нетто" }).first().click();
+          await page.waitForTimeout(200);
+          const количество = await page.locator('.sheet input[inputmode="decimal"]').first().inputValue();
+          const источник = (await page.locator('.sheet [role="status"]').allTextContents())
+            .find((текст) => текст.startsWith("Подставлено"));
+          if (количество !== вЧисло(позицияСПомещением.wallAreaNet)) {
+            note("стены за вычетом проёмов", `подстановка дала количество «${количество}»`);
+          }
+          if (источник === undefined
+            || !источник.includes(`помещения «${позицияСПомещением.room}»`)
+            || !источник.includes(`площадь стен нетто, ${количество}\u00A0м²`)) {
+            note("стены за вычетом проёмов", `лист не назвал источник подстановки: «${источник ?? "—"}»`);
+          }
+          await step("правка сметы, подстановка стен за вычетом проёмов", "39a-smeta-steny-netto.png");
+          /* Правленое руками количество источника не имеет. */
+          await page.locator('.sheet input[inputmode="decimal"]').first().fill("1");
+          await page.waitForTimeout(150);
+          if ((await page.locator('.sheet [role="status"]').allTextContents()).some((т) => т.startsWith("Подставлено"))) {
+            note("стены за вычетом проёмов", "источник подстановки остался после ручной правки количества");
+          }
+        }
       }
       /* Выбор помещения — в том же листе: путь без указателя обязан быть. */
       if ((await page.locator('.sheet select[class~="input"]').count()) === 0) {
@@ -2161,6 +2213,106 @@ if ((await page.locator(".estimate__act .btn--text").count()) === 0) {
       await page.waitForTimeout(300);
       console.log(`  правка сметы: помещение «${позицияСПомещением.room}»,`
         + ` площадь ${позицияСПомещением.floorArea} против ${позицияСПомещением.объект} у объекта`);
+    }
+  }
+}
+
+/* Подстановка на перепланированном объекте (этап Э11, шаг 1). R-99 на
+   стенде перепланирован: список помещений позиции — действующий набор, и
+   лист обязан брать из него и величины помещения, и итог «из обмера
+   объекта». Прежде лист получал только начальный набор: позиции на
+   помещении действующего набора не предлагалось ни одной величины
+   помещения — площадь стен нетто туда было не подставить, — а итог объекта
+   был итогом набора, которого больше нет. Числа — у API той же сессией. */
+{
+  const вЧисло = (тысячные) => (Number(тысячные) / 1000)
+    .toFixed(3).replace(/0+$/, "").replace(/\.$/, "").replace(".", ",");
+  const действующая = await page.evaluate(async () => {
+    const собрать = (узлы) => узлы.flatMap((узел) => [...узел.items, ...собрать(узел.children)]);
+    const вид = await fetch("/api/projects/R-99/estimate", { credentials: "include" }).then((r) => r.json());
+    if (!вид.replanned) return { replanned: false, позиция: null };
+    const позиция = собрать(вид.sections)
+      .find((строка) => строка.unit === "м²" && строка.room?.set === "REPLANNED");
+    if (позиция === undefined) return { replanned: true, позиция: null };
+    const обмер = await fetch("/api/projects/R-99/measure?set=REPLANNED", { credentials: "include" })
+      .then((r) => r.json());
+    const комната = (обмер.rooms ?? []).find((строка) => строка.id === позиция.room.id);
+    return {
+      replanned: true,
+      позиция: { name: позиция.name, room: позиция.room.name },
+      помещение: комната?.wallAreaNet ?? null,
+      объект: обмер.totals?.wallAreaNet ?? null,
+    };
+  });
+  if (!действующая.replanned || действующая.позиция === null) {
+    note("стены за вычетом проёмов",
+      "на стенде нет позиции в м² на помещении действующего набора перепланированного R-99: подстановку не на чем проверить");
+  } else {
+    const раскрыть = page.locator('.panel__head .btn--text:has-text("Развернуть все")');
+    if ((await раскрыть.count()) > 0) {
+      await раскрыть.click();
+      await page.waitForTimeout(300);
+    }
+    const строка = page.locator("table.estimate tbody tr")
+      .filter({ hasText: действующая.позиция.name }).filter({ hasText: действующая.позиция.room }).first();
+    await строка.locator('.btn--text:has-text("Править")').click();
+    await page.waitForTimeout(400);
+    const нетто = async (группа) => ((await page.locator(".estimate__from-measure").filter({ hasText: группа })
+      .locator(".btn").filter({ hasText: "площадь стен нетто" }).allTextContents())[0] ?? "")
+      .replace(/\s|\u00A0/g, "");
+    const уПомещения = await нетто("из обмера помещения");
+    if (!уПомещения.includes(вЧисло(действующая.помещение))) {
+      note("стены за вычетом проёмов",
+        `позиции на помещении «${действующая.позиция.room}» действующего набора не предложена его площадь стен нетто`
+        + ` ${вЧисло(действующая.помещение)}: «${уПомещения || "группы «из обмера помещения» нет"}»`);
+    }
+    const уОбъекта = await нетто("из обмера объекта");
+    if (!уОбъекта.includes(вЧисло(действующая.объект))) {
+      note("стены за вычетом проёмов",
+        `«из обмера объекта» предложено «${уОбъекта}» вместо итога действующего набора ${вЧисло(действующая.объект)}`);
+    }
+    await page.click('.sheet .btn--text:has-text("Отмена")');
+    await page.waitForTimeout(300);
+    console.log(`  подстановка после перепланировки: «${действующая.позиция.room}» ${действующая.помещение},`
+      + ` объект ${действующая.объект} тысячных м²`);
+
+    /* Позиция на помещении начального обмера, которому перепланировка не
+       оставила одноимённого: лист просит выбрать помещение нового набора.
+       Выбранное помещение обязано дать свои величины, а просьба — сняться:
+       она о сохранённом помещении, а не о выбранном. */
+    const отставшая = await page.evaluate(async () => {
+      const собрать = (узлы) => узлы.flatMap((узел) => [...узел.items, ...собрать(узел.children)]);
+      const вид = await fetch("/api/projects/R-99/estimate", { credentials: "include" }).then((r) => r.json());
+      const позиция = собрать(вид.sections)
+        .find((строка) => строка.unit === "м²" && строка.room?.set === "INITIAL");
+      const обмер = await fetch("/api/projects/R-99/measure?set=REPLANNED", { credentials: "include" })
+        .then((r) => r.json());
+      const новое = (обмер.rooms ?? []).find((строка) => (строка.openings ?? []).length > 0) ?? null;
+      return позиция === undefined || новое === null ? null
+        : { name: позиция.name, room: позиция.room.name, новое: новое.name, нетто: новое.wallAreaNet };
+    });
+    if (отставшая === null) {
+      note("стены за вычетом проёмов", "на стенде нет позиции в м² на помещении начального обмера R-99");
+    } else {
+      await page.locator("table.estimate tbody tr")
+        .filter({ hasText: отставшая.name }).filter({ hasText: `${отставшая.room} · из начального обмера` }).first()
+        .locator('.btn--text:has-text("Править")').click();
+      await page.waitForTimeout(400);
+      await page.locator('.sheet label.field:has(.field__label:text-is("Помещение")) select')
+        .selectOption({ label: отставшая.новое });
+      await page.waitForTimeout(200);
+      if ((await page.locator(".sheet").innerText()).includes("Выберите помещение нового набора")) {
+        note("стены за вычетом проёмов",
+          `после выбора «${отставшая.новое}» лист по-прежнему просит выбрать помещение нового набора`);
+      }
+      const выбранное = await нетто("из обмера помещения");
+      if (!выбранное.includes(вЧисло(отставшая.нетто))) {
+        note("стены за вычетом проёмов",
+          `выбранное помещение «${отставшая.новое}» не дало свою площадь стен нетто ${вЧисло(отставшая.нетто)}:`
+          + ` «${выбранное || "группы «из обмера помещения» нет"}»`);
+      }
+      await page.click('.sheet .btn--text:has-text("Отмена")');
+      await page.waitForTimeout(300);
     }
   }
 }
@@ -2307,13 +2459,24 @@ if ((await page.locator('.btn--text:has-text("Изменить надбавку"
     const ПУТЬ = "**/api/projects/R-99/estimate/closed-tranches";
     await page.route(ПУТЬ, (запрос) => запрос.fulfill({
       status: 200, contentType: "application/json",
-      body: JSON.stringify({ tranches: [{ number: 7, paid: true, signedAt: "2026-09-12", items: [перваяПозиция.id] }] }),
+      body: JSON.stringify({ tranches: [
+        { number: 7, paid: true, signedAt: "2026-09-12", fixed: true, items: [перваяПозиция.id] },
+        { number: 8, paid: true, signedAt: null, fixed: false, items: [перваяПозиция.id] },
+      ] }),
     }));
     await строка.locator('.btn--text:has-text("Править")').click();
     await page.waitForTimeout(600);
     const текст = (await заметка()) ?? "";
-    for (const нужно of ["закрытом транше № 7", "Подписан акт № 7 (12.09.2026)", "Оплачен транш № 7"]) {
+    for (const нужно of ["закрытом транше № 8", "Оплачен транш № 8"]) {
       if (!текст.includes(нужно)) note("правка сметы", `лист позиции не называет «${нужно}»: «${текст || "молча"}»`);
+    }
+    /* Подписанный акт зафиксирован (этап Э9, ДР-3): лист называет его тем,
+       что правка не изменит, а не тем, что изменится. */
+    if (!текст.includes("Акт № 7 (12.09.2026) подписан и зафиксирован")) {
+      note("ДР-3", `лист позиции не называет подписанный акт № 7 зафиксированным: «${текст || "молча"}»`);
+    }
+    if (текст.includes("закрытых траншах № 7") || текст.includes("закрытом транше № 7")) {
+      note("ДР-3", "лист позиции обещает изменить подписанный акт № 7");
     }
     await page.click('.sheet .btn--text:has-text("Отмена")');
     await page.waitForTimeout(300);
@@ -3797,6 +3960,93 @@ const размерЛиста = async (кто) => {
 await overflow("документы, 1440");
 await step("документы", "45-dokumenty.png");
 
+/*
+ * Фиксация подписанного акта и поправка (этап Э9, ДР-3). Проверка API идёт
+ * раньше: она подписывает акт № 1, пишет к нему две поправки в открытый
+ * тогда транш № 2 и закрывает его. Экран обязан показать поправки строками
+ * акта № 2, у акта № 1 — фиксацию и историю поправок, а лист поправки —
+ * не отправляться без причины.
+ */
+{
+  const строкаАкта = (номер) => page.locator(".acts-screen .record").filter({ hasText: `Акт № ${String(номер)} по объекту` });
+  const открыть = async (номер) => {
+    const кнопка = строкаАкта(номер).locator('button:has-text("Открыть акт")');
+    if ((await кнопка.count()) > 0) await кнопка.first().click();
+    await page.waitForTimeout(700);
+  };
+
+  if ((await строкаАкта(2).count()) === 0) {
+    note("ДР-3", "в перечне нет акта № 2, в который вошли поправки к акту № 1");
+  } else {
+    if (!(((await строкаАкта(2).innerText()) ?? "").includes("поправок к подписанным актам"))) {
+      note("ДР-3", "строка акта № 2 не называет вошедшие в него поправки");
+    }
+    await открыть(2);
+    const поправки = page.locator(".act .act__corrections");
+    if ((await поправки.count()) === 0) {
+      note("ДР-3", "в акте № 2 нет раздела «Поправки к подписанным актам»");
+    } else {
+      const текст = await поправки.innerText();
+      for (const нужно of ["Поправки к подписанным актам", "Поправка к акту № 1", "Причина:"]) {
+        if (!текст.includes(нужно)) note("ДР-3", `раздел поправок акта № 2 не называет «${нужно}»`);
+      }
+    }
+  }
+
+  await открыть(1);
+  const заметкаФиксации = page.locator('.acts-screen [role="note"]').filter({ hasText: "зафиксирован" });
+  if ((await заметкаФиксации.count()) === 0) {
+    note("ДР-3", "у подписанного акта № 1 нет заметки о фиксации");
+  } else if (!(await заметкаФиксации.innerText()).includes("в акт № 2")) {
+    note("ДР-3", "заметка акта № 1 не называет поправки и акт, в который они вошли");
+  }
+  if ((await page.locator(".act .act__corrections").count()) > 0) {
+    note("ДР-3", "подписанный акт № 1 несёт раздел поправок — он обязан печататься тем, что подписан");
+  }
+
+  const органПоправки = page.locator('.acts-screen button:has-text("Оформить поправку")');
+  if ((await органПоправки.count()) === 0) {
+    note("ДР-3", "у подписанного акта нет органа «Оформить поправку»");
+  } else {
+    await органПоправки.first().click();
+    const лист = page.locator('.sheet[aria-label="Поправка к акту"]');
+    await лист.waitFor({ timeout: 5000 }).catch(() => note("ДР-3", "лист поправки не открылся"));
+    if ((await лист.count()) > 0) {
+      if (!(await лист.innerText()).includes("подписан и не меняется")) {
+        note("ДР-3", "лист поправки не говорит, что подписанный акт не меняется");
+      }
+      const записать = лист.locator('button:has-text("Записать поправку")');
+      if (await записать.isEnabled()) note("ДР-3", "поправка доступна без причины");
+      const текущий = await page.evaluate(async () => (await fetch("/api/projects/R-99/tranches",
+        { credentials: "include" }).then((ответ) => ответ.json())).current?.number ?? null);
+      const цена = лист.locator('label:has-text("Цена") input');
+      const было = await цена.inputValue();
+      await цена.fill(String(Math.max(1, Number.parseInt(было, 10) - 1)));
+      await лист.locator('label:has-text("Причина") input').fill("Проверка страницы: цена по договору");
+      await page.waitForTimeout(200);
+      await step("ДР-3, лист поправки", "45b-dokumenty-popravka.png");
+      if (текущий === null) {
+        if (await записать.isEnabled()) note("ДР-3", "поправка доступна без открытого транша");
+        await лист.locator('.btn--text:has-text("Отмена")').click();
+      } else {
+        const поправокДо = await page.locator('.acts-screen [role="note"] li').count();
+        await записать.click();
+        await page.waitForTimeout(1200);
+        if ((await лист.count()) > 0) note("ДР-3", "лист поправки не закрылся после записи");
+        const поправокПосле = await page.locator('.acts-screen [role="note"] li').count();
+        if (поправокПосле !== поправокДо + 1) {
+          note("ДР-3", `после записи поправок у акта № 1 ${String(поправокПосле)} вместо ${String(поправокДо + 1)}`);
+        }
+        const объявлено = await page.locator(".visually-hidden[aria-live], [role='status']").allInnerTexts();
+        if (!объявлено.some((текст) => текст.includes("Поправка записана"))) {
+          note("ДР-3", "запись поправки не объявлена");
+        }
+      }
+    }
+  }
+  await overflow("ДР-3, документы, 1440");
+}
+
 await page.click('.tabs__item:has-text("Обзор")');
 await step("вкладки карточки", "20-vkladki.png");
 
@@ -3832,6 +4082,10 @@ const wanted = [
   ["Помещений", "7"],
   ["Площадь", "80,53\u00A0м²"],
   ["Площадь стен", "262,95\u00A0м²"],
+  /* Этап Э11, шаг 1: площадь стен нетто — 262,953 − окна 15,480 −
+     двери 19,950 = 227,523 м². Ожидание выведено из проёмов наполнения
+     стенда, а не снято с экрана. */
+  ["Площадь стен нетто", "227,52\u00A0м²"],
   ["Периметр потолка", "97,39\u00A0м.п."],
   ["Периметр пола", "86,07\u00A0м.п."],
   ["Объём", "217,43\u00A0м³"],
@@ -3907,6 +4161,14 @@ const bedroom = await page.locator(".measure .spec--inv").first().innerText();
 for (const value of ["18,40\u00A0м²", "47,52\u00A0м²", "2,70\u00A0м", "49,68\u00A0м³"]) {
   if (!bedroom.includes(value)) note("замер", `у спальни нет величины «${value}»`);
 }
+/* Обе площади стен — с подписью: 47,52 без вычета и 43,74 = 47,52 − окно
+   2,10 − дверь 1,68 за вычетом проёмов (этап Э11, шаг 1). */
+if (!/Площадь стен нетто\s*43,74\u00A0м²/u.test(bedroom)) {
+  note("стены за вычетом проёмов", `у спальни нет строки «Площадь стен нетто 43,74 м²»: «${bedroom.replace(/\n/g, " · ")}»`);
+}
+if (!/Площадь стен\s*47,52\u00A0м²/u.test(bedroom)) {
+  note("стены за вычетом проёмов", "у спальни площадь стен без вычета проёмов потеряла подпись или число 47,52");
+}
 
 /* Тумблер подробного вида раскрывает периметры и откосы. */
 const beforeToggle = await page.locator(".measure").innerText();
@@ -3947,12 +4209,42 @@ if (полейПроёмов !== 6) {
   await окна.nth(0).fill("2");
   await окна.nth(1).fill("3,6");
   await окна.nth(2).fill("9,8");
+
+  /* Лист помещения считает обе площади стен по мере ввода (этап Э11, шаг 1):
+     14,00 × 2,70 = 37,80 м² без вычета; два окна 3,60 — 34,20 за вычетом. */
+  const листСтены = await page.locator(".sheet").innerText();
+  if (!/Площадь стен\s*37,80\u00A0м²/u.test(листСтены) || !/Площадь стен нетто\s*34,20\u00A0м²/u.test(листСтены)) {
+    note("стены за вычетом проёмов", "лист помещения не показал 37,80 м² без вычета и 34,20 м² за вычетом проёмов");
+  }
+  /* Крайний случай: проёмы больше стен — ноль и предупреждение, а не минус
+     и не отказ. Кнопка внесения остаётся доступной. */
+  await окна.nth(1).fill("40");
+  await page.waitForTimeout(150);
+  const листКрай = await page.locator(".sheet").innerText();
+  if (!/Площадь стен нетто\s*0,00\u00A0м²/u.test(листКрай)) {
+    note("стены за вычетом проёмов", "при проёмах больше стен лист показал не ноль");
+  }
+  if (!листКрай.includes("больше площади его стен")) {
+    note("стены за вычетом проёмов", "при проёмах больше стен лист помещения не предупредил");
+  }
+  if (await page.locator('.sheet button:has-text("Добавить помещение")').isDisabled()) {
+    note("стены за вычетом проёмов", "проёмы больше стен заперли внесение помещения: ждали предупреждение, а не отказ");
+  }
+  await окна.nth(1).fill("3,6");
+  await page.waitForTimeout(150);
+  if ((await page.locator(".sheet").innerText()).includes("больше площади его стен")) {
+    note("стены за вычетом проёмов", "предупреждение о проёмах не снялось после исправления площади окон");
+  }
 }
 await step("замер, форма помещения", "22-zamer-forma.png");
 await page.click('.sheet button:has-text("Добавить помещение")');
 await page.waitForTimeout(700);
 const grown = await page.locator(".spec").first().innerText();
 if (!grown.includes("90,53\u00A0м²")) note("замер", `после внесения площадь «${grown.replace(/\n/g, " ")}»`);
+/* Итог стен за вычетом проёмов вырос на 34,20 помещения: 227,52 + 34,20. */
+if (полейПроёмов === 6 && !/Площадь стен нетто\s*261,72\u00A0м²/u.test(grown)) {
+  note("стены за вычетом проёмов", `после внесения помещения итог за вычетом проёмов не 261,72: «${grown.replace(/\n/g, " ")}»`);
+}
 if (оконДо !== null && (await окнаВОбщем()) !== оконДо + 2) {
   note("7.4 окна и двери", `после внесения помещения с двумя окнами в «Общем» окон ${String(await окнаВОбщем())} вместо ${String(оконДо + 2)}`);
 }
@@ -3982,6 +4274,14 @@ await page.emulateMedia({ media: "print" });
 await page.waitForTimeout(200);
 const printRows = await page.locator(".measure-print tbody tr").count();
 if (printRows !== 7) note("замер", `в печатной ведомости ${printRows} строк вместо семи`);
+{
+  /* Ведомость несёт обе площади стен: колонку за вычетом проёмов и её итог. */
+  const шапка = await page.locator(".measure-print thead").innerText();
+  const итог = await page.locator(".measure-print tfoot").innerText();
+  if (!шапка.includes("Площадь стен нетто") || !итог.includes("227,52")) {
+    note("стены за вычетом проёмов", "в печатной ведомости нет колонки стен за вычетом проёмов или её итога 227,52");
+  }
+}
 if (await page.locator(".appbar").isVisible()) note("замер", "шапка попадает в печать");
 if (await page.locator(".measure").isVisible()) note("замер", "инвертированная плашка попадает в печать");
 /* Обратная сторона правила ориентации: ведомость помещений остаётся
@@ -4685,9 +4985,32 @@ if ((await сторнируемая.count()) === 0) {
   if (траншПакета === null) {
     note("приёмка", "пакет обхода лёг вне транша — предупреждение сторно о закрытом транше не проверить");
   } else {
+    /* Пакет подписанного акта (этап Э9, ДР-3): лист называет запрет до
+       отправки и не даёт отправить даже с причиной — подписанный акт не
+       меняется. */
     await page.route(ПУТЬ_ЗАКРЫТЫХ, (запрос) => запрос.fulfill({
       status: 200, contentType: "application/json",
-      body: JSON.stringify({ tranches: [{ number: траншПакета, paid: false, signedAt: "2026-09-12", items: [] }] }),
+      body: JSON.stringify({ tranches: [{ number: траншПакета, paid: false, signedAt: "2026-09-12", fixed: true, items: [] }] }),
+    }));
+    await сторнируемая.click();
+    await page.waitForSelector(".sheet .btn--danger", { timeout: 10_000 }).catch(() => undefined);
+    await page.waitForTimeout(500);
+    const текстЗапрета = (await page.locator(".sheet").count()) === 0 ? "" : await page.locator(".sheet").innerText();
+    if (!текстЗапрета.includes("сторно запрещено")) {
+      note("ДР-3", `лист сторно не называет запрет для пакета подписанного акта: «${текстЗапрета.slice(0, 200)}»`);
+    }
+    if ((await page.locator(".sheet .input").count()) > 0) await page.fill(".sheet .input", "Проверка страницы");
+    if ((await page.locator(".sheet .btn--danger").count()) > 0 && await page.locator(".sheet .btn--danger").isEnabled()) {
+      note("ДР-3", "сторно пакета подписанного акта доступно с причиной");
+    }
+    if ((await page.locator('.sheet .btn--text:has-text("Отмена")').count()) > 0) {
+      await page.click('.sheet .btn--text:has-text("Отмена")');
+      await page.waitForTimeout(300);
+    }
+    await page.unroute(ПУТЬ_ЗАКРЫТЫХ);
+    await page.route(ПУТЬ_ЗАКРЫТЫХ, (запрос) => запрос.fulfill({
+      status: 200, contentType: "application/json",
+      body: JSON.stringify({ tranches: [{ number: траншПакета, paid: false, signedAt: "2026-09-12", fixed: false, items: [] }] }),
     }));
   }
   await сторнируемая.click();

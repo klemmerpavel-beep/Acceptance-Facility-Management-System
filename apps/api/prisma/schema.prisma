@@ -153,6 +153,12 @@ model User {
   name              String
   email             String?
   phone             String?
+  /// Хеш пароля: хранится только хеш, пароль не хранится.
+  ///
+  /// Заведён решением заказчика от 01.10.2026: вход по почте и паролю,
+  /// телефон необязателен. Пароль хешируется bcrypt, соль хранится вместе
+  /// с хешем. Пусто — вход по ссылке (магическая ссылка для руководителя).
+  passwordHash      String?
   /// Запись справочника, от лица которой входит заказчик.
   ///
   /// Обязательна для роли `CLIENT` и пуста у прочих: видимость объектов
@@ -190,6 +196,7 @@ model User {
   tranches          Tranche[]
   client            Client?             @relation(fields: [clientId], references: [id], onDelete: Cascade)
   organization      Organization        @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  actCorrections    ActCorrection[]
 
   @@unique([orgId, email])
   @@index([orgId, role])
@@ -360,9 +367,10 @@ model EstimateItem {
   /// а история не переписывается. Снятая позиция не входит ни в вид сметы,
   /// ни в итоги, ни в приёмку; её записи приёмки и сторно остаются.
   /// Позицию без приёмки удаляют строкой — отметка ей не нужна.
-  removedAt   DateTime?
-  acceptances Acceptance[]
-  room        MeasureRoom?    @relation(fields: [roomId], references: [id])
+   removedAt   DateTime?
+   acceptances Acceptance[]
+   actLines    ActLine[]
+   room        MeasureRoom?    @relation(fields: [roomId], references: [id])
   unit        Unit            @relation(fields: [unitId], references: [id])
   section     EstimateSection @relation(fields: [sectionId], references: [id], onDelete: Cascade)
   estimate    Estimate        @relation(fields: [estimateId], references: [id], onDelete: Cascade)
@@ -797,14 +805,21 @@ model Tranche {
   signedScanKey  String?
   signedScanType String?
   signedScanAt   DateTime?
-  comment        String?
-  createdById    String?
-  batches        AcceptanceBatch[]
-  payments       TranchePayment[]
-  createdBy      User?             @relation(fields: [createdById], references: [id])
-  project        Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+   comment        String?
+   /// С этого мгновения акт читается из снимка строк \`ActLine\`, а не из
+   /// сметы. Дата фиксации подписанного акта (Э9, ДР-3).
+   fixedAt        DateTime?
+   /// Доля фиксированных позиций в сотых процента: 1000 = 10,00 %.
+   fixedShare     Int?
+   createdById    String?
+   batches        AcceptanceBatch[]
+   payments       TranchePayment[]
+   actLines       ActLine[]
+   corrections    ActCorrection[]
+   createdBy      User?             @relation(fields: [createdById], references: [id])
+   project        Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
-  @@unique([projectId, number])
+   @@unique([projectId, number])
   @@index([projectId, status])
   @@map("tranches")
 }
@@ -1161,4 +1176,65 @@ enum FeedbackStatus {
   IN_WORK
   DONE
   DECLINED
+}
+
+
+/// Строка подписанного акта. Хранит состояние на момент фиксации.
+///
+/// Подписанный акт показывался до фиксации: позиция одной строкой с суммарным принятым
+/// количеством, цена и ставка — из сметы на мгновение фиксации. После этого
+/// не правится и не удаляется: исправление — поправка `ActCorrection`.
+model ActLine {
+  id        String  @id @default(uuid()) @db.Uuid
+  trancheId String  @db.Uuid
+  /// Позиция сметы. SetNull — строка акта хранит наименование и цену сама
+  /// и от позиции не зависит.
+  itemId    String? @db.Uuid
+  order     Int
+  name      String
+  unit      String
+  /// Тысячные доли единицы.
+  qty       BigInt
+  /// Копейки.
+  unitPrice BigInt
+  unitWage  BigInt
+
+  tranche     Tranche         @relation(fields: [trancheId], references: [id], onDelete: Cascade)
+  item        EstimateItem?   @relation(fields: [itemId], references: [id], onDelete: SetNull)
+  corrections ActCorrection[]
+
+  @@index([trancheId, order])
+  @@map("act_lines")
+}
+
+/// Поправка к подписанному акту (этап Э9, ДР-3; решение допроса 07.10.2026).
+///
+/// Подписанный акт не меняется. Ошибка в нём — неверная цена или лишний
+/// объём — исправляется строкой акта текущего транша: «было → стало» и
+/// разница суммой. Причина обязательна. Поправка — новая запись и сама не
+/// правится и не удаляется (БП-04, БП-10); вторая поправка той же строки
+/// начинается с того, чем кончилась первая.
+model ActCorrection {
+  id          String   @id @default(uuid()) @db.Uuid
+  /// Строка подписанного акта, которую поправка исправляет.
+  actLineId   String   @db.Uuid
+  /// Транш, в акт которого поправка входит: открытый в мгновение записи.
+  trancheId   String   @db.Uuid
+  /// Тысячные доли единицы.
+  qtyBefore   BigInt
+  qtyAfter    BigInt
+  /// Копейки.
+  priceBefore BigInt
+  priceAfter  BigInt
+  reason      String
+  createdById String?  @db.Uuid
+  createdAt   DateTime @default(now())
+
+  actLine   ActLine @relation(fields: [actLineId], references: [id], onDelete: Cascade)
+  tranche   Tranche @relation(fields: [trancheId], references: [id], onDelete: Cascade)
+  createdBy User?   @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([trancheId])
+  @@index([actLineId, createdAt])
+  @@map("act_corrections")
 }

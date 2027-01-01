@@ -4,25 +4,28 @@ FROM node:22-alpine AS build
 RUN corepack enable
 WORKDIR /repo
 
-# Клиент Prisma генерируется отдельной командой ниже, поэтому штатный
-# postinstall при установке не нужен — и не должен спотыкаться о схему.
-ENV PRISMA_SKIP_POSTINSTALL_GENERATE=true
+# Манифест каждого пакета, от которого зависит api, копируется до установки:
+# без манифеста pnpm не видит пакет рабочего пространства и не ставит его
+# зависимости. Манифеста importer здесь не было, и exceljs находился только
+# через зависимость корня — скрытая связность (фаза 0, дефект K8).
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
+COPY packages/domain/package.json    packages/domain/
+COPY packages/contracts/package.json packages/contracts/
+COPY packages/importer/package.json  packages/importer/
+COPY packages/ui/package.json        packages/ui/
+COPY apps/api/package.json           apps/api/
+RUN pnpm install --frozen-lockfile --filter @priyomka/api...
 
-COPY . .
-RUN pnpm approve-builds --all
-RUN pnpm install --frozen-lockfile
-RUN pnpm --filter @priyomka/api run prisma:generate \
+COPY packages ./packages
+COPY apps/api ./apps/api
+RUN pnpm --filter @priyomka/api exec prisma generate \
  && pnpm --filter @priyomka/api run build
 
 FROM node:22-alpine AS runtime
 RUN corepack enable
 WORKDIR /repo
 ENV NODE_ENV=production
-# Render задаёт PORT=10000 и направляет на этот порт трафик; приложение
-# слушает переменную PORT. На стенде порт задаёт compose.
-ENV PORT=10000
 COPY --from=build /repo /repo
-EXPOSE 10000
+EXPOSE 3000
 # Миграции применяются перед запуском: база поднимается с нуля одной командой.
-# Клиент Prisma уже сгенерирован в шаге сборки — здесь только db:push.
-CMD ["sh", "-c", "pnpm --filter @priyomka/api run db:push && pnpm --filter @priyomka/api run start"]
+CMD ["sh", "-c", "pnpm --filter @priyomka/api run migrate:deploy && pnpm --filter @priyomka/api run start"]
