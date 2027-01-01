@@ -116,9 +116,8 @@ export function App({ замечанияВПродукте = true }: { заме�
   const [ошибкаОчереди, setОшибкаОчереди] = useState<string | null>(null);
   /* Экран «Как пользоваться» заказчика (ДР-11): сам — при первом входе,
      пока отметки захода нет; повторно — из «Ещё». */
-  const [памятка, setПамятка] = useState<"первый" | "повтор" | null>(null);
->>>>>>> upstream/claude/e8-hod-kazhdoy-roli-dr12
-  /** Следующая запись адреса заменяет текущую, а не добавляется: первый
+   const [памятка, setПамятка] = useState<"первый" | "повтор" | null>(null);
+   /** Следующая запись адреса заменяет текущую, а не добавляется: первый
    *  адрес сеанса и адрес, поправленный после разбора. */
   const заменитьАдрес = useRef(true);
   const [filter, setFilter] = useState<ProjectStatus | null>(null);
@@ -215,16 +214,11 @@ export function App({ замечанияВПродукте = true }: { заме�
            список вместо ошибки: лучше пустота, чем сломанный экран. */
       if (user.role === "CLIENT") {
         void fetchInbox()
-          .then((очередь) => {
-            setОчередьЗаказчика(очередь);
-<<<<<<< HEAD
-            if (очередь.seenAt === null) setПамятка("первый");
-            return markInboxSeen();
-=======
-            if (очередь.seenAt === null) setПамятка("первый");
-            return markInboxSeen();
->>>>>>> upstream/claude/e8-hod-kazhdoy-roli-dr12
-          })
+           .then((очередь) => {
+             setОчередьЗаказчика(очередь);
+             if (очередь.seenAt === null) setПамятка("первый");
+             return markInboxSeen();
+           })
           .catch((cause: unknown) => {
             /* Таймаут или 502 от Render — не пугаем пользователя,
                просто показываем пустую очередь. */
@@ -413,11 +407,10 @@ export function App({ замечанияВПродукте = true }: { заме�
       внутренняя работа компании, а не сведения о его объекте. */
   const ещё: readonly ПунктЕщё[] = state.user.role === "CLIENT"
     ? [
-      { label: "Как пользоваться", onSelect: () => { setПамятка("повтор"); } },
-      { label: "Выйти", onSelect: () => { void logout().then(load); } },
-    ]
->>>>>>> upstream/claude/e8-hod-kazhdoy-roli-dr12
-    : [...служебные, { label: "Выйти", onSelect: () => { void logout().then(load); } }];
+       { label: "Как пользоваться", onSelect: () => { setПамятка("повтор"); } },
+       { label: "Выйти", onSelect: () => { void logout().then(load); } },
+     ]
+     : [...служебные, { label: "Выйти", onSelect: () => { void logout().then(load); } }];
 
   const header = (
     <header className="appbar">

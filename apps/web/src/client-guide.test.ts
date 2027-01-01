@@ -1,4 +1,3 @@
->>>>>>> upstream/claude/e8-hod-kazhdoy-roli-dr12
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -45,6 +44,5 @@ describe("памятка заказчику", () => {
       expect(ЭКРАН).toContain(`>${блок}<`);
       expect(ПАМЯТКА).toContain(`<h2>${блок}</h2>`);
     }
->>>>>>> upstream/claude/e8-hod-kazhdoy-roli-dr12
   });
 });

@@ -1,7 +1,6 @@
 import type {
   CurrentUser, DocumentTemplate, Inbox, InboxSeen, InviteIssued, OrganizationContacts, InviteUser, IssuedDocument, PersonRow,
-  ProjectSummary, SaveTemplate, TemplateRow,
->>>>>>> upstream/claude/e8-hod-kazhdoy-roli-dr12
+   ProjectSummary, SaveTemplate, TemplateRow,
 } from "@priyomka/contracts";
 import {
   clientRowSchema, closedTranchesSchema, currentUserSchema, dashboardSchema, estimateViewSchema, eventSchema,
