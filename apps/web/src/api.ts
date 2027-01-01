@@ -1,6 +1,6 @@
 import type {
   CurrentUser, DocumentTemplate, Inbox, InboxSeen, InviteIssued, OrganizationContacts, InviteUser, IssuedDocument, PersonRow,
-   ProjectSummary, SaveTemplate, TemplateRow,
+  ProjectSummary, ProjectFile, SaveTemplate, TemplateRow,
 } from "@priyomka/contracts";
 import {
   clientRowSchema, closedTranchesSchema, currentUserSchema, dashboardSchema, estimateViewSchema, eventSchema,
