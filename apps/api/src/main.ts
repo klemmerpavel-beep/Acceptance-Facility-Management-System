@@ -7,6 +7,7 @@ import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fa
 import { AppModule } from "./app.module";
 import { assertEchoAllowed } from "./auth/echo";
 import { ZodExceptionFilter } from "./common/zod-exception.filter";
+import { PrismaExceptionFilter } from "./common/prisma-exception.filter";
 
 async function bootstrap(): Promise<void> {
   assertEchoAllowed();
@@ -19,7 +20,7 @@ async function bootstrap(): Promise<void> {
   // Одни и те же схемы типизируют клиента, поэтому расхождение невозможно.
   // Фильтр превращает отказ схемы в 400 с текстом отказа: без него это 500
   // «Internal server error» — неправда о том, где произошёл сбой.
-  app.useGlobalFilters(new ZodExceptionFilter());
+  app.useGlobalFilters(new ZodExceptionFilter(), new PrismaExceptionFilter());
   /* Без `WEB_ORIGIN` чужие источники не допускаются вовсе. Прежде умолчанием
      было `true` — отражение любого `Origin` вместе с разрешением куки, то
      есть чтение ответов от имени вошедшего с любой страницы (полный аудит

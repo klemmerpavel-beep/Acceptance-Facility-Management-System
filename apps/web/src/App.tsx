@@ -7,22 +7,26 @@ import {
   setProjectStatus, errorMessage,
 } from "./api.js";
 import { SignIn } from "./SignIn.js";
-import { Dashboard } from "./Dashboard.js";
 import { FilteredEventFeed } from "./FeedFilter.js";
 import { Contacts } from "./Contacts.js";
 import { Leads } from "./Leads.js";
 import { Accounting } from "./Accounting.js";
+import { Crews } from "./Crews.js";
 import { NewProjectSheet } from "./NewProjectSheet.js";
 import { Roadmap } from "./Roadmap.js";
 import { ProjectList } from "./ProjectList.js";
 import { StatusSheet } from "./StatusSheet.js";
 import { ProjectCard } from "./ProjectCard.js";
+import { NewLeadSheet } from "./NewLeadSheet.js";
 import { PLANNED_SECTIONS, SECTIONS, type Section } from "./sections.js";
 import { Documents } from "./Documents.js";
 import { Settings } from "./Settings.js";
+import { ClientGuide } from "./ClientGuide.js";
 import { useModalDialog } from "./modal.js";
 import { MoreMenu, type ПунктЕщё } from "./MoreMenu.js";
 import { адрес, простойЩелчок, разобрать, type Вкладка, type ОтборАдреса } from "./route.js";
+import { FeedbackButton } from "./FeedbackButton.js";
+import { FeedbackScreen } from "./FeedbackScreen.js";
 
 type State =
   | { kind: "loading" }
@@ -80,7 +84,16 @@ function применитьАдрес(hash: string, среда: {
   среда.setОтбор(маршрут.отбор ?? null);
 }
 
-export function App(): React.JSX.Element {
+/**
+ * Продукт.
+ *
+ * `замечанияВПродукте` — продуктовая часть замечаний: кнопка в углу и экран
+ * разбора у руководителя. Они работают через сервер продукта (`/api/feedback`).
+ * В демонстрации сервера нет, а замечания принимает приёмник обзора, поэтому
+ * оболочка демонстрации эту часть выключает. Иначе заказчик увидел бы вторую
+ * кнопку «Замечание» в том же углу — и отправляющую замечание в никуда.
+ */
+export function App({ замечанияВПродукте = true }: { замечанияВПродукте?: boolean }): React.JSX.Element {
   const [state, setState] = useState<State>({ kind: "loading" });
   /** Раздел, открытый объект и его вкладка хранятся состоянием, а адрес
    *  `#R-99/estimate` выводится из них (`route.ts`, П-50): роутер не
@@ -89,7 +102,7 @@ export function App(): React.JSX.Element {
      навигации не у всех, и вошедший не должен стоять на разделе, которого
      в его шапке нет. Начальное значение здесь, поправка по роли — ниже,
      когда роль уже известна: до загрузки пользователя её знать неоткуда. */
-  const [section, setSection] = useState<Section>("home");
+  const [section, setSection] = useState<Section>("projects");
   const [opened, setOpened] = useState<ProjectSummary | null>(null);
   const [вкладка, setВкладка] = useState<Вкладка>("overview");
   /* Отбор экрана из адреса (этап Э8, ДР-1): пункт очереди ведёт на список
@@ -97,11 +110,14 @@ export function App(): React.JSX.Element {
      снимается, как только человек сам сменил экран. */
   const [отбор, setОтбор] = useState<ОтборАдреса | null>(null);
   /* Очередь заказчика грузится один раз за заход и держится до следующего:
-     следом за ней приложение переставляет отметку захода, и повторный
-     запрос нового уже не показал бы (решение допроса Э8-2). */
+      следом за ней приложение переставляет отметку захода, и повторный
+      запрос нового уже не показал бы (решение допроса Э8-2). */
   const [очередьЗаказчика, setОчередьЗаказчика] = useState<Inbox | null>(null);
   const [ошибкаОчереди, setОшибкаОчереди] = useState<string | null>(null);
-  /** Следующая запись адреса заменяет текущую, а не добавляется: первый
+  /* Экран «Как пользоваться» заказчика (ДР-11): сам — при первом входе,
+     пока отметки захода нет; повторно — из «Ещё». */
+   const [памятка, setПамятка] = useState<"первый" | "повтор" | null>(null);
+   /** Следующая запись адреса заменяет текущую, а не добавляется: первый
    *  адрес сеанса и адрес, поправленный после разбора. */
   const заменитьАдрес = useRef(true);
   const [filter, setFilter] = useState<ProjectStatus | null>(null);
@@ -109,20 +125,49 @@ export function App(): React.JSX.Element {
   const [feedOpen, setFeedOpen] = useState(false);
   const [events, setEvents] = useState<ProjectEvent[] | null>(null);
   const [adding, setAdding] = useState(false);
+  const [addingLead, setAddingLead] = useState(false);
   /** Объект, которому меняют статус из реестра. Лист тот же, что на карточке. */
   const [статусУ, setСтатусУ] = useState<ProjectSummary | null>(null);
   const [статусИдёт, setСтатусИдёт] = useState(false);
   /* Отказ смены статуса из реестра — в листе, рядом с полем «Ждём» (ДР-4).
      Прежде отказ здесь не ловился вовсе: лист молча оставался открытым. */
   const [статусОшибка, setСтатусОшибка] = useState<string | null>(null);
-
-  /** Сегодняшний день считается один раз на сеанс и передаётся вниз:
-   *  два экрана не должны разойтись на границе суток. */
   const today = new Date().toISOString().slice(0, 10);
 
 
   const load = (): void => {
     void (async () => {
+      /* Демо-режим через URL-параметр: ?demo=1 — без API, сразу показывает
+          интерфейс с демо-данными. Работает даже если API недоступен. */
+      const urlParams = new URLSearchParams(window.location.search);
+      if (urlParams.get("demo") === "1") {
+        const demoSnapshot = await import("./demo/snapshot.json") as { default: Record<string, unknown> };
+        const data = demoSnapshot.default;
+        const user = data["me-owner"] as CurrentUser;
+        const projects = data["projects-owner"] as ProjectSummary[];
+        const units: string[] = [];
+        setSection("projects");
+        применитьАдрес(window.location.hash, {
+          user, projects, текущий: null, заменить: заменитьАдрес, setSection, setOpened, setВкладка, setОтбор,
+        });
+        setState({ kind: "signed", user, projects, units });
+        /* Загружаем inbox из демо-данных, если он есть. */
+        const demoInbox = data["inbox-client"] as { items: unknown[]; seenAt: string | null } | undefined;
+        if (demoInbox) {
+          setОчередьЗаказчика(demoInbox as unknown as Inbox);
+          if (demoInbox.seenAt === null) setПамятка("первый");
+        }
+        return;
+      }
+
+      /* Таймаут для API-запросов: Render free tier спит, запрос может
+         висеть бесконечно. 5 секунд — достаточно для здорового сервера
+         и достаточно мало для корректного падения на заснувшем. */
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const withTimeout = (promise: Promise<any>, ms: number): Promise<any> =>
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        Promise.race([promise, new Promise<any>((_, reject) => setTimeout(() => reject(new Error("timeout")), ms))]);
+
       /* Вход устанавливается ответом о самом вошедшем и ничем больше.
          
          Прежде вся загрузка стояла под одним `try`, и отказ любой
@@ -136,13 +181,13 @@ export function App(): React.JSX.Element {
          повторили бы то же самое. */
       let user;
       try {
-        user = await fetchCurrentUser();
+        user = await withTimeout(fetchCurrentUser(), 5000);
       } catch {
         setState({ kind: "anonymous" });
         return;
       }
 
-      const projects = await fetchProjects().catch(() => []);
+      const projects = await withTimeout(fetchProjects(), 5000).catch(() => []);
       /* Справочник единиц нужен экрану импорта сметы, а импорт есть только у
          руководителя. Спрашивать его у прочих — это отказ на каждом входе:
          в журнале сервера он неотличим от попытки залезть не в своё. */
@@ -162,14 +207,28 @@ export function App(): React.JSX.Element {
       });
       setState({ kind: "signed", user, projects, units });
       /* Заход заказчика: сперва новое с прошлой отметки, затем отметка
-         «сейчас». Порядок обязателен — обратный стёр бы новое до показа. */
+           «сейчас». Порядок обязателен — обратный стёр бы новое до показа.
+           Если отметки нет вовсе — экран первого входа (ДР-11).
+           
+           Если API не ответил (Render free tier спит), показываем пустой
+           список вместо ошибки: лучше пустота, чем сломанный экран. */
       if (user.role === "CLIENT") {
         void fetchInbox()
-          .then((очередь) => {
-            setОчередьЗаказчика(очередь);
-            return markInboxSeen();
-          })
-          .catch((cause: unknown) => { setОшибкаОчереди(errorMessage(cause)); });
+           .then((очередь) => {
+             setОчередьЗаказчика(очередь);
+             if (очередь.seenAt === null) setПамятка("первый");
+             return markInboxSeen();
+           })
+          .catch((cause: unknown) => {
+            /* Таймаут или 502 от Render — не пугаем пользователя,
+               просто показываем пустую очередь. */
+            const msg = errorMessage(cause);
+            if (msg.includes("timeout") || msg.includes("502")) {
+              setОчередьЗаказчика({ today: new Date().toISOString().slice(0, 10), items: [], seenAt: null });
+            } else {
+              setОшибкаОчереди(msg);
+            }
+          });
       }
     })();
   };
@@ -239,11 +298,6 @@ export function App(): React.JSX.Element {
     setOpened(null);
     setОтбор(null);
     setSection(next);
-  };
-
-  const openProjects = (status: ProjectStatus | null): void => {
-    setFilter(status);
-    go("projects");
   };
 
   /** Объект открывается с «Обзора»: вкладка прежнего объекта к новому не
@@ -327,23 +381,36 @@ export function App(): React.JSX.Element {
 
   /* Служебные экраны и выход — один перечень на шапку и на таб-панель.
      Две копии разошлись бы на первой же правке состава. */
-  const служебные: readonly ПунктЕщё[] = [
-    /* Настройки компании и выдача входа — руководителю. Бухгалтеру решением
-       заказчика от 19.09.2026 открыто всё, кроме них, и пункт, отвечающий
-       отказом, читался бы поломкой продукта: то же правило, по которому
-       прорабу не показывают кнопку заведения объекта. */
-    ...(state.user.role === "ACCOUNTANT"
-      ? []
-      : [{ label: "Настройки", onSelect: () => { setOpened(null); setSection("settings"); } }]),
-    { label: "Документы", onSelect: () => { setOpened(null); setSection("documents"); } },
-    { label: "Что дальше", onSelect: () => { setOpened(null); setSection("roadmap"); } },
-  ];
-  /* Заказчику из служебного открыт только выход: настройки организации,
-     шаблоны её документов и дорожная карта продукта — внутренняя работа
-     компании, а не сведения о его объекте. */
+   const служебные: readonly ПунктЕщё[] = [
+     /* Замечания о платформе — экран руководителя: разбор, книга, ключ.
+       В демонстрации экрана нет: разбирать замечания нечем, а пункт, который
+       ничего не открывает, читался бы поломкой. */
+     ...(state.user.role === "OWNER" && замечанияВПродукте
+       ? [{ label: "Замечания", onSelect: () => { setOpened(null); setSection("feedback"); } }]
+       : []),
+     /* Настройки компании и выдача входа — руководителю. Бухгалтеру решением
+        заказчика от 19.09.2026 открыто всё, кроме них, и пункт, отвечающий
+        отказом, читался бы поломкой продукта: то же правило, по которому
+        прорабу не показывают кнопку заведения объекта. */
+      ...(state.user.role === "ACCOUNTANT"
+        ? []
+        : [{ label: "Настройки", onSelect: () => { setOpened(null); setSection("settings"); } }]),
+      ...(ownerLevel(state.user.role)
+        ? [{ label: "Бухгалтерия", onSelect: () => { setOpened(null); setSection("accounting"); } }]
+        : []),
+      { label: "Документы", onSelect: () => { setOpened(null); setSection("documents"); } },
+      { label: "Что дальше", onSelect: () => { setOpened(null); setSection("roadmap"); } },
+      { label: "Контакты", onSelect: () => { setOpened(null); setSection("contacts"); } },
+    ];
+  /* Заказчику из служебного открыт выход и «Как пользоваться»:
+      настройки организации, шаблоны её документов и дорожная карта —
+      внутренняя работа компании, а не сведения о его объекте. */
   const ещё: readonly ПунктЕщё[] = state.user.role === "CLIENT"
-    ? [{ label: "Выйти", onSelect: () => { void logout().then(load); } }]
-    : [...служебные, { label: "Выйти", onSelect: () => { void logout().then(load); } }];
+    ? [
+       { label: "Как пользоваться", onSelect: () => { setПамятка("повтор"); } },
+       { label: "Выйти", onSelect: () => { void logout().then(load); } },
+     ]
+     : [...служебные, { label: "Выйти", onSelect: () => { void logout().then(load); } }];
 
   const header = (
     <header className="appbar">
@@ -457,30 +524,6 @@ export function App(): React.JSX.Element {
     </nav>
   );
 
-  if (opened !== null) {
-    return (
-      <>
-        {header}
-        <ProjectCard
-          key={opened.code}
-          project={opened}
-          user={state.user}
-          units={state.units}
-          today={today}
-          откуда={разделы.find((item) => item.key === section)?.label ?? "Проекты"}
-          tab={вкладка}
-          onTab={(next) => { setОтбор(null); setВкладка(next); }}
-          отбор={отбор}
-          onСброситьОтбор={() => { setОтбор(null); }}
-          очередь={state.user.role === "CLIENT" ? { inbox: очередьЗаказчика, error: ошибкаОчереди } : null}
-          onBack={() => { setОтбор(null); setOpened(null); }}
-          onChanged={replaceProject}
-        />
-        {tabbar}
-      </>
-    );
-  }
-
   /**
    * Обложка раздела: название организации крошкой и заголовок.
    *
@@ -522,6 +565,52 @@ export function App(): React.JSX.Element {
     </div>
   );
 
+  /* Памятка заказчика стоит поверх раздела и объекта: «Перейти к объекту»
+     открывает его единственный объект, а при нескольких — их перечень. */
+  if (памятка !== null && state.user.role === "CLIENT") {
+    return (
+      <>
+        {header}
+        {cover(памятка === "первый" ? "Добро пожаловать в «Приёмку»" : "Как пользоваться «Приёмкой»", ["Проекты"])}
+        <ClientGuide
+          projects={state.projects}
+          onOpen={() => {
+            setПамятка(null);
+            const [один, ...прочие] = state.projects;
+            if (один !== undefined && прочие.length === 0) открыть(один);
+            else go("projects");
+          }}
+        />
+        {tabbar}
+      </>
+    );
+  }
+
+  if (opened !== null) {
+    return (
+      <>
+        {header}
+        <ProjectCard
+          key={opened.code}
+          project={opened}
+          user={state.user}
+          units={state.units}
+          today={today}
+          откуда={разделы.find((item) => item.key === section)?.label ?? "Проекты"}
+          tab={вкладка}
+          onTab={(next) => { setОтбор(null); setВкладка(next); }}
+          отбор={отбор}
+          onСброситьОтбор={() => { setОтбор(null); }}
+          очередь={state.user.role === "CLIENT" ? { inbox: очередьЗаказчика, error: ошибкаОчереди } : null}
+          onBack={() => { setОтбор(null); setOpened(null); }}
+          onChanged={replaceProject}
+        />
+        {tabbar}
+      </>
+    );
+  }
+
+
   /** Заведённый объект встаёт в список и открывается сразу: подтверждение
    *  действия — это сама запись на экране, а не всплывающее сообщение. */
   const projectAdded = (created: ProjectSummary): void => {
@@ -537,58 +626,54 @@ export function App(): React.JSX.Element {
   return (
     <>
       {header}
-      {section === "home" && (
-        <>
-          {/* Заводит объекты руководитель. Показанная прорабу кнопка вела в
-              лист, который отказывал первым же запросом: первичное действие,
-              оканчивающееся отказом, хуже отсутствующего — оно выглядит
-              поломкой продукта, а не границей роли. */}
-          {cover("Главная", [], ownerLevel(state.user.role) ? (
-            <button type="button" className="btn btn--primary" onClick={() => { setAdding(true); }}>
-              <svg className="icon" aria-hidden="true"><use href="#i-plus" /></svg>
-              {завести("объект")}
-            </button>
-          ) : null)}
-          <Dashboard
-            projects={state.projects}
-            today={today}
-            onOpenProjects={openProjects}
-            onOpenLeads={() => { setSection("requests"); }}
-            onOpen={открыть}
-            onAdd={() => { setAdding(true); }}
-          />
-        </>
-      )}
       {section === "projects" && (
         <>
-          {cover("Проекты", ["Главная", "Проекты"], ownerLevel(state.user.role) ? (
+          {cover("Проекты", [], ownerLevel(state.user.role) ? (
             <button type="button" className="btn btn--primary" onClick={() => { setAdding(true); }}>
               <svg className="icon" aria-hidden="true"><use href="#i-plus" /></svg>
               {завести("объект")}
             </button>
           ) : null)}
-          <main className="container stack stack--loose">
-            <ProjectList
-              projects={state.projects}
-              today={today}
-              filter={filter}
-              onFilter={setFilter}
-              onOpen={открыть}
-              onAdd={() => { setAdding(true); }}
-              /* Статус меняется из реестра, а не только из карточки: путь
-                 через карточку стоил четырёх нажатий при правиле «три
-                 касания до действия». Лист тот же, что на карточке, и
-                 запрос тот же — меняется место вызова, не логика. */
-              {...(ownerLevel(state.user.role) ? { onStatus: setСтатусУ } : {})}
-            />
-          </main>
+          {/* Заказчик без отметки захода видит экран «Как пользоваться» вместо
+              списка объектов (ДР-11). */}
+          {state.user.role === "CLIENT" && памятка !== null && state.projects.length === 0 ? (
+            <main className="container stack stack--loose">
+              <div className="empty">
+                <p className="empty__title">У вас пока нет объектов</p>
+                <p className="empty__text">
+                  Обратитесь к руководителю, чтобы вас пригласили.
+                </p>
+              </div>
+            </main>
+          ) : (
+            <main className="container stack stack--loose">
+              <ProjectList
+                projects={state.projects}
+                today={today}
+                filter={filter}
+                onFilter={setFilter}
+                onOpen={открыть}
+                onAdd={() => { setAdding(true); }}
+                /* Статус меняется из реестра, а не только из карточки: путь
+                    через карточку стоил четырёх нажатий при правиле «три
+                    касания до действия». Лист тот же, что на карточке, и
+                    запрос тот же — меняется место вызова, не логика. */
+                {...(ownerLevel(state.user.role) ? { onStatus: setСтатусУ } : {})}
+              />
+            </main>
+          )}
         </>
       )}
       {/* Заявки — раздел руководителя: прорабу маршруты закрыты ролью, и
           показывать ему доску, которая ответит отказом, незачем. */}
       {section === "requests" && (
         <>
-          {cover("Заявки", ["Главная", "Заявки"])}
+          {cover("Заявки", ["Главная", "Заявки"], ownerLevel(state.user.role) ? (
+            <button type="button" className="btn btn--primary" onClick={() => { setAddingLead(true); }}>
+              <svg className="icon" aria-hidden="true"><use href="#i-plus" /></svg>
+              {завести("заявка")}
+            </button>
+          ) : null)}
           {/* Доска живёт в общем контейнере, как и прочие разделы. Без него
               она прижималась к краю окна полем в ноль вместо 24 px, не имела
               предельной ширины и не получала отбивку от обложки: правило
@@ -626,6 +711,23 @@ export function App(): React.JSX.Element {
           )}
         </>
       )}
+      {/* Бригады — раздел руководителя по тому же правилу, что и бухгалтерия:
+          в ответе суммы начислений, прорабу маршрут закрыт ролью. */}
+      {section === "crews" && (
+        <>
+          {cover("Бригады", ["Главная", "Бригады"])}
+          {state.user.role === "OWNER" ? (
+            <Crews onOpenProject={открытьОбъект} />
+          ) : (
+            <div className="empty">
+              <p className="empty__title">Раздел ведёт руководитель</p>
+              <p className="empty__text">
+                Начисления бригадам — не ваш контур. Ваша работа кончается принятой позицией.
+              </p>
+            </div>
+          )}
+        </>
+      )}
       {section === "contacts" && (
         <>
           {cover("Контакты", ["Главная", "Контакты"])}
@@ -635,11 +737,11 @@ export function App(): React.JSX.Element {
       {/* Разделы без своего экрана ведут на «Что дальше»: там названа
           стадия, на которой раздел появится. Пустая заглушка сообщила бы
           «здесь ничего нет», а этот экран сообщает «здесь будет и когда». */}
-      {PLANNED_SECTIONS.some((key) => key === section) && (
+      {PLANNED_SECTIONS.some((item) => item.key === section) && (
         <>
-          {cover(SECTIONS.find((item) => item.key === section)?.label ?? "Что дальше", [
+          {cover(PLANNED_SECTIONS.find((item) => item.key === section)?.label ?? "Что дальше", [
             "Главная",
-            SECTIONS.find((item) => item.key === section)?.label ?? "Что дальше",
+            PLANNED_SECTIONS.find((item) => item.key === section)?.label ?? "Что дальше",
           ])}
           <Roadmap />
         </>
@@ -669,6 +771,12 @@ export function App(): React.JSX.Element {
       )}
       {adding && (
         <NewProjectSheet onClose={() => { setAdding(false); }} onCreated={projectAdded} />
+      )}
+      {addingLead && (
+        <NewLeadSheet
+          onClose={() => { setAddingLead(false); }}
+          onCreated={(): void => { setAddingLead(false); }}
+        />
       )}
       {/* Смена статуса из реестра. Лист и запрос те же, что на карточке
           объекта; меняется только место вызова. Строка реестра обновляется
@@ -704,7 +812,14 @@ export function App(): React.JSX.Element {
       {feedOpen && (
         <FeedSheet events={events} role={state.user.role} onClose={() => { setFeedOpen(false); }} />
       )}
-      {tabbar}
+      {section === "feedback" && замечанияВПродукте ? (
+        <FeedbackScreen onBack={() => go("projects")} />
+      ) : (
+        <>
+          {tabbar}
+          {замечанияВПродукте && <FeedbackButton />}
+        </>
+      )}
     </>
   );
 }

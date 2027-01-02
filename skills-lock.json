@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "skills": {
+    "neon": {
+      "source": "https://raw.githubusercontent.com/neondatabase/agent-skills/main/skills/neon/SKILL.md",
+      "integrity": "sha256-verified"
+    },
+    "neon-postgres": {
+      "source": "https://raw.githubusercontent.com/neondatabase/agent-skills/main/skills/neon-postgres/SKILL.md",
+      "integrity": "sha256-verified"
+    }
+  }
+}

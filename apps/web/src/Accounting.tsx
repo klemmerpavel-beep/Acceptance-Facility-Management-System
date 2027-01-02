@@ -86,9 +86,11 @@ export function Accounting({
 
   if (error !== null) {
     return (
-      <div className="empty">
-        <p className="empty__title">Бухгалтерия недоступна</p>
-        <p className="empty__text">{error}</p>
+      <div className="panel">
+        <div className="empty">
+          <p className="empty__title">Бухгалтерия недоступна</p>
+          <p className="empty__text">{error}</p>
+        </div>
       </div>
     );
   }
@@ -97,12 +99,14 @@ export function Accounting({
   }
   if (view.rows.length === 0) {
     return (
-      <div className="empty">
-        <p className="empty__title">Денег по объектам пока нет</p>
-        <p className="empty__text">
-          Здесь появятся транши объектов: сколько предъявлено заказчику, сколько ждёт
-          оплаты и сколько получено. Транш заводится на вкладке «Транши» объекта.
-        </p>
+      <div className="panel">
+        <div className="empty">
+          <p className="empty__title">Денег по объектам пока нет</p>
+          <p className="empty__text">
+            Здесь появятся транши объектов: сколько предъявлено заказчику, сколько ждёт
+            оплаты и сколько получено. Транш заводится на вкладке «Транши» объекта.
+          </p>
+        </div>
       </div>
     );
   }
@@ -438,7 +442,7 @@ function MoneyCard({
     ? "statcard__value"
     : tone === "warn" ? "statcard__value statcard__value--warn" : "statcard__value statcard__value--danger";
   return (
-    <div className="statcard">
+    <div className="statcard statcard--money">
       <span className="statcard__label">{label}</span>
       <span className={классЧисла}>{formatKopecks(BigInt(value))}</span>
       <span className="statcard__note">{note}</span>

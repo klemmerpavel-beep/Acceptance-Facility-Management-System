@@ -36,20 +36,33 @@ import { LeadRetentionService } from "./leads/lead-retention.service";
 import { LeadsController } from "./leads/leads.controller";
 import { AccountingService } from "./accounting/accounting.service";
 import { AccountingController } from "./accounting/accounting.controller";
+import { CrewsService } from "./crews/crews.service";
+import { CrewsController } from "./crews/crews.controller";
 import { InboxService } from "./inbox/inbox.service";
 import { InboxController } from "./inbox/inbox.controller";
+import { FilesService } from "./files/files.service";
+import { FilesController } from "./files/files.controller";
 import { FileStorage, LocalFileStorage } from "./common/file-storage";
+import { SupabaseFileStorage } from "./common/supabase-file-storage";
+import { FeedbackService } from "./feedback/feedback.service";
+import { FeedbackController } from "./feedback/feedback.controller";
+import { FeedbackExportController } from "./feedback/feedback-export.controller";
+import { HealthController } from "./health.controller";
 
 @Module({
   controllers: [
+    HealthController,
     AuthController, ProjectsController, EstimatesController,
     SummaryController, DirectoryController, MeasureController, StagesController,
     AcceptanceController, ExpensesController, ActsController,
     TemplatesController,
     BlueprintsController,
     PeopleController, TranchesController, LeadsController,
-    AccountingController,
+    AccountingController, CrewsController,
     InboxController,
+    FilesController,
+    FeedbackController,
+    FeedbackExportController,
   ],
   providers: [
     PrismaService, AuthService, SessionGuard, RolesGuard, AuditService,
@@ -64,11 +77,22 @@ import { FileStorage, LocalFileStorage } from "./common/file-storage";
     TranchesService,
     LeadsService,
     LeadRetentionService,
-    AccountingService,
+    AccountingService, CrewsService,
     InboxService,
-    // Хранилище файлов подключается портом: смена реализации на S3 при
-    // переезде в облако (план 6.1) — правка этой одной строки.
-    { provide: FileStorage, useClass: LocalFileStorage },
+    FilesService,
+    FeedbackService,
+    // Хранилище файлов подключается портом. Supabase Storage — при заданных
+    // SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY, иначе локальная файловая
+    // система (разработка, обратная совместимость).
+    {
+      provide: FileStorage,
+      useFactory: (): FileStorage => {
+        if (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+          return new SupabaseFileStorage();
+        }
+        return new LocalFileStorage();
+      },
+    },
   ],
 })
 export class AppModule {}

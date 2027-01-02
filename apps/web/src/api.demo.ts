@@ -14,15 +14,15 @@ import type {
   CreateLead, CreateLeadTask, LeadBoard, LeadCard, LoseLead, RepairType,
   UpdateLead, UpdateLeadTask,
   ClientRow, ClosedTranches, CreateMeasureRoom, CurrentUser, Dashboard, EstimateView, ImportRecord, ImportReport,
-  ActRow, ActView, CreateExpense, ExpenseView, MaterialExpense,
+  ActCorrection, ActRow, ActView, CreateExpense, ExpenseView, MaterialExpense,
   BlueprintRow, BlueprintView, CreateBlueprint,
   DocumentClause, DocumentTemplate, IssuedDocument, SaveTemplate, TemplateKind, TemplateRow,
-  InviteIssued, InviteUser, PersonRow, Inbox, InboxItem, InboxKind, InboxSeen,
-  ImportResult, MeasureRoom, MeasureSetKind, MeasureView, Organization, ProjectEvent, ProjectStatus, ProjectSummary, UpdateProject, Foreman,
-  CreateClient, CreateProject, CreateWorker,
+   InviteIssued, InviteUser, PersonRow, Inbox, InboxItem, InboxKind, InboxSeen, OrganizationContacts,
+   ImportResult, MeasureRoom, MeasureSetKind, MeasureView, Organization, ProjectEvent, ProjectStatus, ProjectSummary, UpdateProject, Foreman, ProjectFile,
+   CreateClient, CreateProject, CreateWorker,
   SmsCodeIssued, Unit, UpdateMeasureRoom, UpdateWorkStage, WorkerRow, WorkStage, CreateWorkStage,
   AcceptanceView, CreateAcceptance, Reversal,
-  AccountingView, MoneyState, TrancheStatus,
+  AccountingView, CrewControlView, MoneyState, TrancheStatus,
   PhotoReport, ReportBatch,
   CloseTranche, CreatePayment, CreateTranche, TrancheView, UpdateClient,
   EstimateSectionNode, MoveEstimateItem, UpdateEstimateItem, UpdateSupervision,
@@ -39,16 +39,18 @@ import {
   estimateSectionRemovalFault, expenseTotals, kopecks, measureTotals,
   milliunits, nextClientCode, nextProjectCode, nextTrancheNumber, projectRange,
   trancheFault, trancheFill, trancheRemainder,
-  remainingQty, roomVolume, stageDateFault, taskState, wallArea,
+  remainingQty, roomVolume, stageDateFault, taskState, wallArea, wallAreaNet,
   fillTemplate, formatKopecks, templateFault, ownerLevel,
   type ProjectRange,
   сколько,
   PREPAYMENT_NUMBER,
-  inboxItems, адресПункта, актБезПодписи, разделБезЭтапа, разделСегодня, свойЧекОтклонён, чекЧерновик,
-  ВИДЫ_ОЧЕРЕДИ,
+   inboxItems, адресПункта, актБезПодписи, разделБезЭтапа, разделСегодня, свойЧекОтклонён, чекЧерновик,
+   ВИДЫ_ОЧЕРЕДИ, correctionFault, correctionTotal,
+   CREW_IDLE_THRESHOLD_DAYS, crewControl,
 } from "@priyomka/domain";
 import snapshot from "./demo/snapshot.json" with { type: "json" };
 import { естьСнимок, снимокОбъекта } from "./demo/photos.js";
+import { местныйДень } from "./today.js";
 
 interface Snapshot {
   /** Факты объектов для «Выполнено N из M» (пункт 7.8), по коду; снимает руководитель. */
@@ -106,6 +108,8 @@ interface Snapshot {
   "inbox-accountant": Inbox;
   "inbox-foreman": Inbox;
   "inbox-client": Inbox;
+  /** Файлы объекта R-99: вкладка «Файлы» (Э7, кандидат). */
+  files: ProjectFile[];
 }
 
 const data = snapshot as unknown as Snapshot;
@@ -148,32 +152,33 @@ let measureRooms: Record<MeasureSetKind, MeasureRoom[]> = { INITIAL: [], REPLANN
 let measurePlan: Record<MeasureSetKind, MeasureView["plan"]> = { INITIAL: null, REPLANNED: null };
 let обмерВзят = false;
 
+/* Помещение в виде, который понимает домен. Проёмы входят обязательно: без
+   них площадь стен нетто демонстрации совпала бы с брутто, а сервер их
+   вычитает (этап Э11, шаг 1). */
+const какОбмер = (room: MeasureRoom) => ({
+  floorArea: milliunits(room.floorArea),
+  floorPerimeter: milliunits(room.floorPerimeter),
+  ceilingPerimeter: milliunits(room.ceilingPerimeter),
+  height: milliunits(room.height),
+  openings: room.openings.map((opening) => ({
+    kind: opening.kind, count: opening.count,
+    area: milliunits(opening.area), reveal: milliunits(opening.reveal),
+  })),
+});
+
 const measured = (room: MeasureRoom): MeasureRoom => {
-  const values = {
-    floorArea: milliunits(room.floorArea),
-    floorPerimeter: milliunits(room.floorPerimeter),
-    ceilingPerimeter: milliunits(room.ceilingPerimeter),
-    height: milliunits(room.height),
-  };
+  const values = какОбмер(room);
   return {
     ...room,
     wallArea: wallArea(values).toString(),
+    wallAreaNet: wallAreaNet(values).toString(),
     volume: roomVolume(values).toString(),
   };
 };
 
 const measureView = (set: MeasureSetKind): MeasureView => {
   const комнаты = measureRooms[set];
-  const totals = measureTotals(комнаты.map((room) => ({
-    floorArea: milliunits(room.floorArea),
-    floorPerimeter: milliunits(room.floorPerimeter),
-    ceilingPerimeter: milliunits(room.ceilingPerimeter),
-    height: milliunits(room.height),
-    openings: room.openings.map((opening) => ({
-      kind: opening.kind, count: opening.count,
-      area: milliunits(opening.area), reveal: milliunits(opening.reveal),
-    })),
-  })));
+  const totals = measureTotals(комнаты.map(какОбмер));
   return {
     set,
     /* Заполненные наборы считаются по составу, а не помечаются отдельно:
@@ -184,6 +189,7 @@ const measureView = (set: MeasureSetKind): MeasureView => {
       rooms: totals.rooms,
       floorArea: totals.floorArea.toString(),
       wallArea: totals.wallArea.toString(),
+      wallAreaNet: totals.wallAreaNet.toString(),
       floorPerimeter: totals.floorPerimeter.toString(),
       ceilingPerimeter: totals.ceilingPerimeter.toString(),
       volume: totals.volume.toString(),
@@ -201,6 +207,18 @@ const measureView = (set: MeasureSetKind): MeasureView => {
     plan: measurePlan[set],
   };
 };
+
+/**
+ * Ошибка отсутствия сети. Живёт в боевом слое и наружу не выходит —
+ * экраны ловят её, и двойнику нужно то же самое имя, чтобы сборка
+ * демонстрации не упала с «is not exported».
+ */
+export class OfflineError extends Error {
+  constructor() {
+    super("Нет связи с сервером. Данные не отправлены — повторите, когда появится сеть.");
+    this.name = "OfflineError";
+  }
+}
 
 /**
  * Приведение отказа к тексту для экрана. Двойник обязан повторять весь
@@ -486,6 +504,7 @@ export async function createProject(input: CreateProject): Promise<ProjectSummar
     spentMaterials: "0",
     supervisionShare: input.supervisionShare ?? 1200,
     client: {
+      id: client?.id ?? input.clientId,
       code: client?.code ?? "—",
       name: client?.name ?? "—",
       isCompany: client?.isCompany ?? false,
@@ -606,6 +625,12 @@ export async function fetchOrganization(): Promise<Organization> {
   return data.organization;
 }
 
+/** Как связаться: те же три поля карточки организации из слепка (ДР-11). */
+export async function fetchOrganizationContacts(): Promise<OrganizationContacts> {
+  await pause(40);
+  return { name: data.organization.name, phone: data.organization.phone, email: data.organization.email };
+}
+
 /** Правка в демонстрации не сохраняется: сервера нет, и врать об этом нельзя. */
 export async function saveOrganization(): Promise<Organization> {
   await pause();
@@ -694,6 +719,9 @@ export async function fetchClosedTranches(code: string): Promise<ClosedTranches>
         number: транш.number,
         paid: транш.status === "PAID",
         signedAt: снятые.get(транш.number)?.signedAt ?? null,
+        /* Подпись, поставленная в самой демонстрации, фиксирует акт так же,
+           как на сервере (ДР-3). */
+        fixed: (снятые.get(транш.number)?.fixed ?? false) || подписанВДемонстрации(транш.number),
         items: снятые.get(транш.number)?.items ?? [],
       })),
   };
@@ -1269,6 +1297,34 @@ export async function updateStage(
   };
   проверитьДаты(next);
   этапы = список.map((existing) => (existing.id === id ? next : existing));
+
+  // Каскадный сдвиг (Э7, кандидат)
+  const cascade = stage.cascade ?? false;
+  if (cascade && stage.startsOn !== undefined) {
+    const oldStart = new Date(`${прежний.startsOn}T00:00:00Z`);
+    const newStart = new Date(`${stage.startsOn}T00:00:00Z`);
+    const delta = Math.round((newStart.getTime() - oldStart.getTime()) / (1000 * 60 * 60 * 24));
+    if (delta !== 0) {
+      const found = список.findIndex((s) => s.id === id);
+      /* Не найденный этап не сдвигает остальные: последующие
+         считаются от него, а не от начала графика. */
+      if (found !== -1) {
+        for (let i = found + 1; i < список.length; i++) {
+          const s = список[i];
+          if (s === undefined) continue;
+          const oldStartS = new Date(`${s.startsOn}T00:00:00Z`);
+          const oldEndS = new Date(`${s.endsOn}T00:00:00Z`);
+          oldStartS.setDate(oldStartS.getDate() + delta);
+          oldEndS.setDate(oldEndS.getDate() + delta);
+          const idx = этапы.findIndex((e) => e.id === s.id);
+          if (idx !== -1) {
+            этапы[idx] = { ...s, startsOn: oldStartS.toISOString().slice(0, 10), endsOn: oldEndS.toISOString().slice(0, 10) };
+          }
+        }
+      }
+    }
+  }
+
   перенестиСвязиВПриёмку();
   return этапыR99();
 }
@@ -1309,9 +1365,12 @@ export async function fetchMeasure(
      повторное присвоение стёрло бы внесённое человеком. */
   if (!обмерВзят) {
     обмерВзят = true;
+    /* Производные пересчитываются доменом и у снятых помещений: двойник
+       считает сам, как сервер, а не повторяет слепок. Расхождение с числами
+       сервера в слепке ловит `api.demo.test.ts`. */
     measureRooms = {
-      INITIAL: data.measure.rooms,
-      REPLANNED: data["measure-replanned"].rooms,
+      INITIAL: data.measure.rooms.map(measured),
+      REPLANNED: data["measure-replanned"].rooms.map(measured),
     };
     measurePlan = {
       INITIAL: data.measure.plan,
@@ -1340,6 +1399,7 @@ export async function createRoom(
     ceilingPerimeter: room.ceilingPerimeter,
     height: room.height,
     wallArea: "0",
+    wallAreaNet: "0",
     volume: "0",
     openings: room.openings ?? [],
   })];
@@ -1475,6 +1535,62 @@ const СТАТУС_ПО_СОСТОЯНИЮ: Record<MoneyState, TrancheStatus> = 
   "оплачен частично": "CLOSED",
   оплачено: "PAID",
 };
+
+/**
+ * Контроль бригад в демонстрации.
+ *
+ * Слепок снят 05.10.2026, а все его этапы закончились к августу: на
+ * сегодняшний день ни один из них не идёт, и экран показал бы одни «свободна»,
+ * то есть ничего. Поэтому график сдвигается так, чтобы сегодня шли два
+ * последних этапа слепка («Плиточные работы» и «Чистовая отделка»), а
+ * приёмки слепка — единственные факты работы — стоят на сегодняшнем дне.
+ * Сдвиг один на весь график: порядок и длительность этапов сохраняются.
+ */
+const ДЕНЬ_В_ГРАФИКЕ = "2026-07-18";
+
+export async function fetchCrewControl(): Promise<CrewControlView> {
+  await pause(180);
+  const сегодня = new Date().toISOString().slice(0, 10);
+  const сдвиг = Math.round(
+    (Date.parse(`${сегодня}T00:00:00.000Z`) - Date.parse(`${ДЕНЬ_В_ГРАФИКЕ}T00:00:00.000Z`)) / 86_400_000,
+  );
+  const сдвинуть = (day: string): string =>
+    new Date(Date.parse(`${day}T00:00:00.000Z`) + сдвиг * 86_400_000).toISOString().slice(0, 10);
+
+  const записи = приёмкаR99("OWNER").batches.flatMap((batch) =>
+    batch.lines.map((line) => ({
+      brigadeId: batch.brigade.id,
+      brigadeName: batch.brigade.name,
+      projectCode: "R-99",
+      amount: kopecks(line.amount ?? "0"),
+      at: сегодня,
+      reversal: line.reversedAt !== null,
+    })));
+  const этапы = этапыR99().flatMap((stage) => stage.brigade === null ? [] : [{
+    brigadeId: stage.brigade.id,
+    brigadeName: stage.brigade.name,
+    projectCode: "R-99",
+    stageName: stage.name,
+    startsOn: сдвинуть(stage.startsOn),
+    endsOn: сдвинуть(stage.endsOn),
+  }]);
+
+  return {
+    today: сегодня,
+    idleThresholdDays: CREW_IDLE_THRESHOLD_DAYS,
+    rows: crewControl(записи, этапы, сегодня).map((row) => ({
+      brigadeId: row.brigadeId,
+      brigadeName: row.brigadeName,
+      state: row.state,
+      runningStages: [...row.runningStages],
+      acceptedInWindow: row.acceptedInWindow,
+      accruedWeek: row.accruedWeek.toString(),
+      accruedTotal: row.accruedTotal.toString(),
+      lastAcceptedOn: row.lastAcceptedOn,
+      idleDays: row.idleDays,
+    })),
+  };
+}
 
 export async function fetchAccounting(): Promise<AccountingView> {
   await pause(220);
@@ -1734,13 +1850,15 @@ export async function addPayment(
   const транш = вид.tranches.find((строка) => строка.id === id);
   if (транш === undefined) throw new Error("Транш не найден у этого объекта.");
 
-  const сегодня = new Date().toISOString().slice(0, 10);
+  /* Дни — местные, тем же помощником, что у листа платежа: сервер считает
+     их днём организации, и двойник не должен отказывать там, где сервер
+     пропустит (фаза 0, дефект K10). */
   const fault = paymentFault({
     amount: kopecks(input.amount),
     paidOn: input.paidOn,
-    today: сегодня,
+    today: местныйДень(),
     status: транш.status,
-    openedOn: транш.openedAt.slice(0, 10),
+    openedOn: местныйДень(new Date(транш.openedAt)),
   });
   if (fault !== null) throw new Error(fault);
 
@@ -2369,10 +2487,28 @@ export const expensePhotoUrl = (): string => "";
    -------------------------------------------------------------------------- */
 const подписи = new Map<string, string>();
 
+/* Первая отметка подписи фиксирует акт (этап Э9, ДР-3): день фиксации —
+   день отметки в демонстрации. Снимок строк двойнику не нужен — правки сметы,
+   которая сдвинула бы акт, в слепке акта нет. */
+const фиксации = new Map<string, string>();
+
+const подписанВДемонстрации = (номер: number): boolean =>
+  data.acts.some((акт) => акт.number === номер && фиксации.has(акт.trancheId));
+
 const сПодписью = (акт: ActRow): ActRow => {
   const дата = подписи.get(акт.trancheId);
-  return дата === undefined ? акт : { ...акт, signedAt: дата };
+  return дата === undefined
+    ? акт
+    : { ...акт, signedAt: дата, fixedAt: акт.fixedAt ?? фиксации.get(акт.trancheId) ?? null };
 };
+
+/* Поправки к подписанным актам живут в памяти вкладки, как подписи: ключевое
+   действие ДР-3 обязано работать и в демонстрации. Строка снимка в слепке
+   неподписанного акта опознавателя не имеет — двойник выдаёт его по номеру
+   строки, тем же видом, что у сервера. */
+const поправки: ActCorrection[] = [];
+const опознавательСтроки = (индекс: number): string =>
+  `00000000-0000-4000-8000-${String(индекс + 1).padStart(12, "0")}`;
 
 /* Скан подписанного акта живёт в памяти вкладки адресом объекта браузера:
    сервера, который проверил бы содержимое, у демонстрации нет, и тип берётся
@@ -2399,7 +2535,15 @@ export async function fetchAct(
   const снимок = audience === "internal" ? data["act-internal"] : data["act-client"];
   if (code !== "R-99" || снимок === null) throw new Error("Акт не найден: транш ещё открыт.");
   const дата = подписи.get(trancheId);
-  return дата === undefined ? снимок : { ...снимок, signedAt: дата };
+  if (дата === undefined) return снимок;
+  const зафиксирован = снимок.fixedAt ?? фиксации.get(trancheId) ?? null;
+  return {
+    ...снимок,
+    signedAt: дата,
+    fixedAt: зафиксирован,
+    lines: снимок.lines.map((строка, индекс) => ({ ...строка, id: строка.id ?? опознавательСтроки(индекс) })),
+    amendments: поправки.filter((поправка) => поправка.act === снимок.number),
+  };
 }
 
 export async function signAct(
@@ -2409,6 +2553,48 @@ export async function signAct(
 ): Promise<ActRow[]> {
   await pause(240);
   подписи.set(trancheId, signedAt);
+  if (!фиксации.has(trancheId)) фиксации.set(trancheId, new Date().toISOString().slice(0, 10));
+  return data.acts.map(сДокументами);
+}
+
+export async function createActCorrection(
+  _code: string,
+  trancheId: string,
+  input: { lineId: string; qty: string; unitPrice: string; reason: string },
+): Promise<ActRow[]> {
+  await pause(240);
+  const акт = await fetchAct("R-99", trancheId);
+  if (акт.fixedAt === null) {
+    throw new Error(`Акт № ${String(акт.number)} не подписан и следует за сметой: его исправляет правка сметы.`);
+  }
+  const текущий = траншиR99().current;
+  if (текущий === null) {
+    throw new Error("У объекта нет открытого транша: поправка входит в акт текущего транша.");
+  }
+  const строка = акт.lines.find((line) => line.id === input.lineId);
+  if (строка === undefined) throw new Error(`Строка не найдена в акте № ${String(акт.number)}.`);
+  const прежняя = поправки.filter((поправка) => поправка.lineId === input.lineId).at(-1);
+  const было = прежняя === undefined
+    ? { qty: milliunits(строка.qty), unitPrice: kopecks(строка.unitPrice) }
+    : { qty: milliunits(прежняя.qtyAfter), unitPrice: kopecks(прежняя.priceAfter) };
+  const стало = { qty: milliunits(input.qty), unitPrice: kopecks(input.unitPrice) };
+  const ошибка = correctionFault({ было, стало, причина: input.reason });
+  if (ошибка !== null) throw new Error(ошибка);
+  поправки.push({
+    id: crypto.randomUUID(),
+    lineId: input.lineId,
+    act: акт.number,
+    into: текущий.number,
+    name: строка.name,
+    unit: строка.unit,
+    qtyBefore: было.qty.toString(),
+    qtyAfter: стало.qty.toString(),
+    priceBefore: было.unitPrice.toString(),
+    priceAfter: стало.unitPrice.toString(),
+    total: correctionTotal({ было, стало }).toString(),
+    reason: input.reason.trim(),
+    createdAt: new Date().toISOString().slice(0, 10),
+  });
   return data.acts.map(сДокументами);
 }
 
@@ -2433,6 +2619,88 @@ export async function attachActScan(_code: string, trancheId: string, file: File
 
 export const actScanUrl = (_code: string, trancheId: string): string =>
   сканы.get(trancheId)?.адрес ?? "";
+
+/* --- файлы объекта (Э7, кандидат) ---------------------------------
+   Список — снимок стенда для R-99; файлы, загруженные в
+   демонстрации, живут в памяти вкладки до перезагрузки:
+   сервера, который сохранил бы содержимое, у демонстрации
+   нет. Тип берётся из того, что назвал браузер: содержимое
+   читать нечем, но отказ демонстрации обязан быть тем же, что
+   на сервере, — иначе она приняла бы то, что продукт
+   отвергнет. */
+
+/** Файлы, загруженные в демонстрации: код объекта → список. */
+const файлыДемо = new Map<string, ProjectFile[]>();
+
+/** Опознаватель файла → его адрес (object URL браузера). */
+const адресаФайлов = new Map<string, string>();
+
+/** Файлы со стенда, удалённые в демонстрации: слепок не меняется,
+    но список обязан их больше не показывать. */
+const удалённыеФайлы = new Set<string>();
+
+export async function fetchFiles(code: string): Promise<ProjectFile[]> {
+  await pause(120);
+  const снятые = code === "R-99"
+    ? data.files.filter((файл) => !удалённыеФайлы.has(файл.id))
+    : [];
+  return [...снятые, ...(файлыДемо.get(code) ?? [])];
+}
+
+export async function uploadFile(
+  code: string,
+  file: File,
+  description?: string | null,
+): Promise<ProjectFile[]> {
+  await pause(260);
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+    throw new Error(
+      "Принимается изображением: image/jpeg, image/png, image/webp. "
+      + "Тип определяется по содержимому файла.",
+    );
+  }
+  const загруженные = файлыДемо.get(code) ?? [];
+  const запись: ProjectFile = {
+    id: новыйId(),
+    fileName: file.name,
+    contentType: file.type,
+    byteSize: file.size,
+    uploadedAt: new Date().toISOString(),
+    description: description ?? null,
+  };
+  загруженные.unshift(запись);
+  файлыДемо.set(code, загруженные);
+  адресаФайлов.set(запись.id, URL.createObjectURL(file));
+  return [...(code === "R-99"
+    ? data.files.filter((файл) => !удалённыеФайлы.has(файл.id))
+    : []), ...загруженные];
+}
+
+export async function deleteFile(code: string, id: string): Promise<ProjectFile[]> {
+  await pause(200);
+  const загруженные = файлыДемо.get(code);
+  if (загруженные !== undefined) {
+    const где = загруженные.findIndex((файл) => файл.id === id);
+    if (где >= 0) {
+      const [удалённый] = загруженные.splice(где, 1);
+      if (удалённый !== undefined) {
+        const адрес = адресаФайлов.get(удалённый.id);
+        if (адрес !== undefined) URL.revokeObjectURL(адрес);
+        адресаФайлов.delete(удалённый.id);
+      }
+    }
+  }
+  /* Файл со стенда: удаление в демонстрации не может изменить
+     слепок, но список обязан его больше не показывать — иначе
+     действие выглядело бы сломанным. */
+  удалённыеФайлы.add(id);
+  return await fetchFiles(code);
+}
+
+/** Адрес файла: загруженный в демонстрации отдаёт object URL,
+    файл со стенда — заготовку: содержимого в слепке нет. */
+export const fileUrl = (_code: string, fileId: string): string =>
+  адресаФайлов.get(fileId) ?? ЗАГОТОВКА_СНИМКА;
 
 /* --- шаблоны документов организации ------------------------------------------
    Демонстрация правится в памяти вкладки и снимком не переживает перезагрузку:

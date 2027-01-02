@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { завести } from "./verbs.js";
 import type { LeadCard } from "@priyomka/contracts";
-import { createLead, errorMessage } from "./api.js";
+import { createLead, errorMessage, OfflineError } from "./api.js";
 import { useModalDialog } from "./modal.js";
 
 /**
@@ -43,7 +43,20 @@ export function NewLeadSheet({
       ...(note.trim() === "" ? {} : { note: note.trim() }),
     })
       .then(onCreated)
-      .catch((cause: unknown) => { setError(errorMessage(cause)); })
+      .catch((cause: unknown) => {
+        const msg = errorMessage(cause);
+        if (cause instanceof OfflineError) {
+          setError("Нет связи с сервером. Проверьте интернет и повторите.");
+        } else if (msg.includes("403") || msg.includes("401")) {
+          setError("Нет прав для создания заявки. Обратитесь к руководителю.");
+        } else if (msg.includes("phone")) {
+          setError("Проверьте номер телефона: минимум 10 цифр.");
+        } else if (msg.includes("name")) {
+          setError("Имя должно содержать минимум 2 знака.");
+        } else {
+          setError(msg);
+        }
+      })
       .finally(() => { setBusy(false); });
   };
 

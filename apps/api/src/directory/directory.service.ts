@@ -6,6 +6,7 @@ import type {
   CreateWorker,
   CreateRepairType,
   Organization,
+  OrganizationContacts,
   RepairType,
   Unit,
   UpdateClient,
@@ -61,13 +62,17 @@ export class DirectoryService {
       orderBy: { code: "asc" },
     });
 
-    return clients.map((client) => {
+    return await Promise.all(clients.map(async (client) => {
       const own = projects.filter((project) => project.clientId === client.id);
       const totals: Kopecks[] = own.map((project) => {
         const estimate = facts.get(project.id);
         if (estimate === undefined) return kopecks(0);
         return clientTotals(estimate.works, basisPoints(estimate.supervisionShare)).total;
       });
+      // Баланс заказчика (Э7, кандидат): только руководителю.
+      const balance = ownerLevel(user.role)
+        ? await this.clientBalance(own)
+        : null;
       return {
         id: client.id,
         code: client.code,
@@ -77,8 +82,61 @@ export class DirectoryService {
         paymentGraceDays: client.paymentGraceDays,
         projects: own.length,
         estimateTotal: sum(totals).toString(),
+        ...(balance !== null
+          ? {
+              accruedTotal: balance.accrued.toString(),
+              paidTotal: balance.paid.toString(),
+              awaitingTotal: balance.awaiting.toString(),
+            }
+          : {}),
       };
+    }));
+  }
+
+  /**
+   * Баланс заказчика: начислено, оплачено, ждёт.
+   *
+   * Начислено — сумма всех принятых работ (wageAccrual) по всем объектам
+   * заказчика. Оплачено — сумма всех платежей (tranchePayments) по траншам
+   * объектов. Ждёт — начислено минус оплачено.
+   */
+  private async clientBalance(projectIds: { id: string }[]): Promise<{
+    accrued: Kopecks;
+    paid: Kopecks;
+    awaiting: Kopecks;
+  }> {
+    const ids = projectIds.map((p) => p.id);
+    if (ids.length === 0) {
+      return { accrued: kopecks(0), paid: kopecks(0), awaiting: kopecks(0) };
+    }
+    const [начисления, платежи] = await Promise.all([
+      this.prisma.wageAccrual.findMany({
+        where: {
+          acceptance: {
+            batch: { projectId: { in: ids } },
+          },
+        },
+        select: { amount: true },
+      }),
+      this.prisma.tranchePayment.findMany({
+        where: {
+          tranche: { projectId: { in: ids } },
+        },
+        select: { amount: true },
+      }),
+    ]);
+    const accrued = sum(начисления.map((r) => kopecks(r.amount)));
+    const paid = sum(платежи.map((r) => kopecks(r.amount)));
+    return { accrued, paid, awaiting: kopecks(accrued - paid) };
+  }
+
+  /** Как связаться с организацией (ДР-11): три поля, всем четырём ролям. */
+  async contacts(user: RequestUser): Promise<OrganizationContacts> {
+    const organization = await this.prisma.organization.findUniqueOrThrow({
+      where: { id: user.orgId },
+      select: { name: true, phone: true, email: true },
     });
+    return organization;
   }
 
   /** Карточка организации. Читают все роли: часовой пояс нужен и прорабу. */

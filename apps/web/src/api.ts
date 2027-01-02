@@ -1,6 +1,6 @@
 import type {
-  CurrentUser, DocumentTemplate, Inbox, InboxSeen, InviteIssued, InviteUser, IssuedDocument, PersonRow,
-  ProjectSummary, SaveTemplate, TemplateRow,
+  CurrentUser, DocumentTemplate, Inbox, InboxSeen, InviteIssued, OrganizationContacts, InviteUser, IssuedDocument, PersonRow,
+  ProjectSummary, ProjectFile, SaveTemplate, TemplateRow,
 } from "@priyomka/contracts";
 import {
   clientRowSchema, closedTranchesSchema, currentUserSchema, dashboardSchema, estimateViewSchema, eventSchema,
@@ -9,13 +9,13 @@ import {
   actListSchema, actViewSchema,
   blueprintRowSchema, blueprintViewSchema,
   documentTemplateSchema, issuedDocumentSchema, templateRowSchema,
-  inviteIssuedSchema, personRowSchema, inboxSchema, inboxSeenSchema,
+  inviteIssuedSchema, personRowSchema, inboxSchema, inboxSeenSchema, organizationContactsSchema,
   leadCardSchema, measureViewSchema, repairTypeSchema,
-  organizationSchema, projectFactsSchema, projectSummarySchema, smsCodeIssuedSchema, unitSchema, workerRowSchema,
-  workStageSchema, acceptanceViewSchema, trancheViewSchema, accountingViewSchema,
+  organizationSchema, projectFactsSchema, projectFileSchema, projectSummarySchema, smsCodeIssuedSchema, unitSchema, workerRowSchema,
+  workStageSchema, acceptanceViewSchema, trancheViewSchema, accountingViewSchema, crewControlViewSchema,
   type AcceptanceView, type CreateAcceptance, type Reversal,
   type CloseTranche, type CreatePayment, type CreateTranche, type TrancheView,
-  type AccountingView, type UpdateClient,
+  type AccountingView, type CrewControlView, type UpdateClient,
   type ClientRow, type CreateClient, type CreateMeasureRoom, type CreateProject,
   type CreateWorker, type CreateWorkStage, type Dashboard, type DisplacedByImport,
   type ClosedTranches, type EstimateView, type ImportRecord,
@@ -124,6 +124,10 @@ export const confirmSmsCode = (phone: string, code: string): Promise<{ ok: true 
 
 export const fetchOrganization = (): Promise<Organization> =>
   request("/organization", organizationSchema);
+
+/** Как связаться с организацией — экран первого входа заказчика (ДР-11). */
+export const fetchOrganizationContacts = (): Promise<OrganizationContacts> =>
+  request("/organization/contacts", organizationContactsSchema);
 
 export const saveOrganization = (patch: UpdateOrganization): Promise<Organization> =>
   request("/organization", organizationSchema, { ...json(patch), method: "PATCH" });
@@ -295,6 +299,17 @@ export const fetchAct = (
 export const signAct = (code: string, trancheId: string, signedAt: string): Promise<ActRow[]> =>
   request(`/projects/${code}/acts/${trancheId}/signature`, actListSchema, json({ signedAt }));
 
+/**
+ * Поправка к строке подписанного акта (этап Э9, ДР-3): входит строкой в акт
+ * открытого транша. Подписанный акт не меняется.
+ */
+export const createActCorrection = (
+  code: string,
+  trancheId: string,
+  input: { lineId: string; qty: string; unitPrice: string; reason: string },
+): Promise<ActRow[]> =>
+  request(`/projects/${code}/acts/${trancheId}/corrections`, actListSchema, json(input));
+
 /** Скан подписанного экземпляра (план, пункт 4.10): снимок или PDF, тип — по содержимому. */
 export function attachActScan(code: string, trancheId: string, file: File): Promise<ActRow[]> {
   const form = new FormData();
@@ -420,7 +435,7 @@ export const updateStage = (
   request(`/projects/${code}/stages/${id}`, stagesSchema, {
     method: "PATCH",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(stage),
+    body: JSON.stringify({ ...stage, cascade: stage.cascade ?? false }),
   });
 
 export const deleteStage = (code: string, id: string): Promise<WorkStage[]> =>
@@ -656,6 +671,10 @@ export const markInboxSeen = (): Promise<InboxSeen> =>
 export const fetchAccounting = (): Promise<AccountingView> =>
   request("/accounting", accountingViewSchema);
 
+/** Контроль бригад: кто из бригад на этапе ничего не сдаёт. Только руководителю. */
+export const fetchCrewControl = (): Promise<CrewControlView> =>
+  request("/crews", crewControlViewSchema);
+
 export const fetchLeads = (open: boolean): Promise<LeadBoard> =>
   request(`/leads?open=${String(open)}`, leadBoardSchema);
 
@@ -699,3 +718,33 @@ export const createRepairType = (input: CreateRepairType): Promise<RepairType[]>
 
 export const updateRepairType = (id: string, input: UpdateRepairType): Promise<RepairType[]> =>
   request(`/repair-types/${id}`, z.array(repairTypeSchema), patch(input));
+
+/* --- Вкладка «Файлы» объекта (Э7, кандидат) ---------------------------- */
+
+const filesSchema = z.array(projectFileSchema);
+
+export const fetchFiles = (code: string): Promise<ProjectFile[]> =>
+  request(`/projects/${code}/files`, filesSchema);
+
+export const uploadFile = (
+  code: string,
+  file: File,
+  description?: string | null,
+): Promise<ProjectFile[]> => {
+  const formData = new FormData();
+  formData.append("attachment", file, file.name);
+  if (description !== null && description !== undefined) {
+    formData.append("description", description);
+  }
+  return request(`/projects/${code}/files`, filesSchema, {
+    method: "POST",
+    body: formData,
+  });
+};
+
+export const deleteFile = (code: string, id: string): Promise<ProjectFile[]> =>
+  request(`/projects/${code}/files/${id}`, filesSchema, { method: "DELETE" });
+
+/** URL файла: отдаётся сервером с того же источника, кука уходит браузером сама. */
+export const fileUrl = (code: string, fileId: string): string =>
+  `/api/projects/${code}/files/${fileId}/file`;

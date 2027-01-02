@@ -10,13 +10,9 @@ import type {
 import { formatKopecks } from "@priyomka/ui";
 import { fetchDashboard, fetchInbox, errorMessage } from "./api.js";
 import { Queue } from "./Queue.js";
-import { ProjectTable } from "./ProjectTable.js";
 import { formatDay, formatTime, plural } from "./status.js";
 import { dueByDays } from "./due.js";
 import { ReadinessChart, StatusBar } from "./HomeCharts.js";
-
-/** Порог ленты объектов в таблице главной: дальше — раздел «Проекты». */
-const TABLE_LIMIT = 25;
 
 /**
  * Мера: доля величины к своему пределу одной дорожкой.
@@ -291,14 +287,12 @@ const ACTIVE: readonly ProjectStatus[] = ["NEW", "IN_PROGRESS", "WAITING_CLIENT"
 
 export function Dashboard({
   projects,
-  today,
   onOpenProjects,
   onOpenLeads,
   onOpen,
   onAdd,
 }: {
   projects: ProjectSummary[];
-  today: string;
   onOpenProjects: (status: ProjectStatus | null) => void;
   onOpenLeads: () => void;
   onOpen: (project: ProjectSummary) => void;
@@ -343,7 +337,7 @@ export function Dashboard({
     return (
       <main className="container stack stack--loose" aria-busy="true">
         {блокОчереди}
-        <div className="statrow">
+        <div className="statrow statrow--home">
           {[0, 1, 2, 3].map((index) => (
             <span className="skeleton skeleton--card" key={index} />
           ))}
@@ -394,7 +388,7 @@ export function Dashboard({
     <main className="container stack stack--groups">
       {блокОчереди}
       <div className="stack stack--loose">
-      <section className="statrow">
+      <section className="statrow statrow--home">
         <StatCard
           icon="#i-object"
           label="Активные объекты"
@@ -566,22 +560,6 @@ export function Dashboard({
         </div>
       </section>
       </div>
-
-      <section className="stack">
-        {/* Кнопка заведения объекта поднята в обложку раздела: здесь она
-            лежала на втором-третьем экране прокрутки, за портфелем, воронкой
-            и графиками. Заголовок остаётся — он называет таблицу. */}
-        <div className="section-head">
-          <h2 className="t-h2">Объекты</h2>
-        </div>
-        <ProjectTable
-          projects={projects}
-          today={today}
-          limit={TABLE_LIMIT}
-          onOpen={onOpen}
-          onAll={() => { onOpenProjects(null); }}
-        />
-      </section>
     </main>
   );
 }

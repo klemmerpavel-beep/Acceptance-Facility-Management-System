@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Пусто, пусто } from "./empty.js";
 import type {
-  ClosedTranches, CurrentUser, Inbox, EstimateItem, EstimateSectionNode, EstimateView, ImportRecord, MeasureView,
+  ClientRow, ClosedTranches, CurrentUser, Inbox, EstimateItem, EstimateSectionNode, EstimateView, ImportRecord, MeasureView,
   ProjectEvent, ProjectFacts, ProjectStatus, ProjectSummary, Role, UpdateProject, Foreman, WorkStage,
 } from "@priyomka/contracts";
 import { sectionTitle, daysBetween, nextAction, ownerLevel, projectRange, sectionWeights,
@@ -14,8 +14,9 @@ import {
   setProjectStatus, updateEstimateItem, updateSupervision, errorMessage, fetchProject,
   acceptancePhotoUrl, updateProject, fetchForemen, fetchStages, planStages,
   createEstimateItem, removeEstimateItem, createEstimateSection, renameEstimateSection,
-  removeEstimateSection, fetchProjectFacts,
+  removeEstimateSection, fetchProjectFacts, fetchClients, invitePerson,
 } from "./api.js";
+import { InviteSheet, ВыданнаяСсылка, адресСсылки } from "./People.js";
 import { SectionSheet } from "./SectionSheet.js";
 import { PlanSheet } from "./PlanSheet.js";
 import { StageList } from "./StageList.js";
@@ -30,11 +31,13 @@ import { Acceptance } from "./Acceptance.js";
 import { Expenses } from "./Expenses.js";
 import { Acts } from "./Acts.js";
 import { Report } from "./Report.js";
+import { WeeklyReport } from "./WeeklyReport.js";
 import { Tranches } from "./Tranches.js";
 import { BlueprintSheet } from "./BlueprintSheet.js";
 import { EstimateItemSheet } from "./EstimateItemSheet.js";
 import { SupervisionSheet } from "./SupervisionSheet.js";
 import { StatusSheet } from "./StatusSheet.js";
+import { Files } from "./Files.js";
 import { waitingTurn } from "./turn.js";
 import { tabArrowHandler } from "./tabs.js";
 import type { Вкладка, ОтборАдреса } from "./route.js";
@@ -42,6 +45,7 @@ import { Queue } from "./Queue.js";
 import { STATUS_LABEL, STATUS_PILL, formatDate, plural } from "./status.js";
 import { КРУПНАЯ_ОБЛОЖКА } from "./coverTone.js";
 import { due, type DueLevel } from "./due.js";
+import { PersonSheet } from "./PersonSheet.js";
 
 const money = (value: string): string => formatKopecks(BigInt(value));
 
@@ -198,8 +202,10 @@ const TABS = [
   { key: "acceptance", label: "Приёмка" },
   { key: "expenses", label: "Чеки" },
   { key: "report", label: "Отчёт" },
+  { key: "weekly", label: "Неделя" },
   { key: "tranches", label: "Транши" },
   { key: "documents", label: "Документы" },
+  { key: "files", label: "Файлы" },
 ] as const;
 
 type Tab = (typeof TABS)[number]["key"] | "import";
@@ -243,6 +249,8 @@ export function ProjectCard({
   const [loading, setLoading] = useState(true);
   const [statusOpen, setStatusOpen] = useState(false);
   const [statusBusy, setStatusBusy] = useState(false);
+  /* Лист «Новый человек» (этап Э8, ДР-11): шаг «Вход заказчику» */
+  const [personOpen, setPersonOpen] = useState(false);
   /* Правка сметы. Обмер и справочник единиц грузятся вместе со сметой:
      лист правки подставляет площади обмера в количество позиции, а единицу
      выбирают из канонического набора, а не пишут свободно. */
@@ -268,7 +276,14 @@ export function ProjectCard({
   const [заготовка, setЗаготовка] = useState<"save" | "apply" | null>(null);
   const [editBusy, setEditBusy] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
-  const [measure, setMeasure] = useState<MeasureView | null>(null);
+  /* Наборы обмера для подстановки в смету; первый — действующий. После
+     перепланировки действующий — второй набор: его помещения стоят в списке
+     выбора позиции (`estimate.rooms`), и «из обмера объекта» — его итог.
+     Начальный набор остаётся позициям на помещениях, которых перепланировка
+     не оставила. Прежде лист получал только начальный набор: позиции на
+     помещении действующего набора не предлагалось ни одной величины
+     помещения, а итог объекта брался у набора, которого больше нет. */
+  const [обмеры, setОбмеры] = useState<readonly MeasureView[]>([]);
   /* Прорабы тянутся только тому, кто правит: роль, которой поля не
      принадлежат, органов правки не видит, и список ей незачем. */
   const [прорабы, setПрорабы] = useState<Foreman[]>([]);
@@ -305,7 +320,12 @@ export function ProjectCard({
        вкладке «Замер» и переносу в смету — ни того ни другого у заказчика
        нет. */
     if (user.role !== "CLIENT") {
-      void fetchMeasure(project.code).then(setMeasure).catch(() => { setMeasure(null); });
+      void fetchMeasure(project.code)
+        .then(async (начальный) => начальный.filled.includes("REPLANNED")
+          ? [await fetchMeasure(project.code, "REPLANNED"), начальный]
+          : [начальный])
+        .then(setОбмеры)
+        .catch(() => { setОбмеры([]); });
     }
     /* Отчёт импорта спрашивается отдельно от сметы и заказчиком не
        спрашивается вовсе: маршрут ему закрыт. Прежде отчёт ждали внутри
@@ -381,7 +401,7 @@ export function ProjectCard({
      Состав повторяет разметку маршрутов сервера, но её не заменяет:
      спрятанная вкладка — это удобство, а не запрет. Запрет стоит в страже
      ролей, где заказчику закрыто всё, что не названо прямо. */
-  const ЗАКАЗЧИКУ: readonly Tab[] = ["overview", "work", "estimate", "report", "documents"];
+  const ЗАКАЗЧИКУ: readonly Tab[] = ["overview", "work", "estimate", "report", "weekly", "documents", "files"];
   const tabList = ownerLevel(user.role)
     ? [...TABS, { key: "import" as const, label: "Импорт" }]
     : user.role === "CLIENT"
@@ -649,7 +669,11 @@ export function ProjectCard({
         <dl className="deflist__body" aria-labelledby="card-info-head">
         <div className="deflist__row">
           <dt className="deflist__term">Заказчик</dt>
-          <dd className="deflist__value">{project.client.name}</dd>
+          <dd className="deflist__value">
+            <span className="code-badge">{project.client.code}</span>
+            {" — "}
+            {project.client.name}
+          </dd>
         </div>
         <div className="deflist__row">
           <dt className="deflist__term">Реквизиты заказчика</dt>
@@ -830,7 +854,8 @@ export function ProjectCard({
                   };
                   const вкладка = ВКЛАДКА[шаг];
                   if (вкладка !== undefined) { setTab(вкладка); return; }
-                  if (шаг === "clientAccess") { window.location.hash = "#settings"; return; }
+                  /* «Вход заказчику» — лист «Новый человек» (ДР-11) */
+                  if (шаг === "clientAccess") { setPersonOpen(true); return; }
                   setСводкаОткрыта(true);
                   window.requestAnimationFrame(() => {
                     const ячейка = document.getElementById("card-foreman");
@@ -899,8 +924,24 @@ export function ProjectCard({
               )}
             </div>
 
+            <div role="tabpanel" id="panel-files" aria-labelledby="tab-files" hidden={tab !== "files"}>
+              {tab === "files" && <Files code={project.code} role={user.role} />}
+            </div>
+
             <div role="tabpanel" id="panel-report" aria-labelledby="tab-report" hidden={tab !== "report"}>
               {tab === "report" && <Report code={project.code} отбор={отбор} onСброситьОтбор={onСброситьОтбор} />}
+            </div>
+
+            <div role="tabpanel" id="panel-weekly" aria-labelledby="tab-weekly" hidden={tab !== "weekly"}>
+              {tab === "weekly" && (
+                <WeeklyReport
+                  code={project.code}
+                  address={project.address}
+                  today={today}
+                  role={user.role}
+                  trancheRemainder={project.trancheRemainder}
+                />
+              )}
             </div>
 
             <div role="tabpanel" id="panel-tranches" aria-labelledby="tab-tranches" hidden={tab !== "tranches"}>
@@ -1058,7 +1099,7 @@ export function ProjectCard({
               ? ""
               : разделПозиции(estimate.sections, editing.id)?.id ?? ""
           }
-          measure={measure}
+          measures={обмеры}
           closed={закрытые}
           busy={editBusy}
           error={editError}
@@ -1085,7 +1126,7 @@ export function ProjectCard({
           replanned={estimate.replanned}
           sections={разделыСписком(estimate.sections)}
           sectionId={новаяВ}
-          measure={measure}
+          measures={обмеры}
           closed={[]}
           busy={editBusy}
           error={editError}
@@ -1154,6 +1195,13 @@ export function ProjectCard({
           onClose={() => { setSupervisionOpen(false); setEditError(null); }}
         />
       )}
+
+      {personOpen && (
+        <PersonSheet
+          project={project}
+          onClose={() => { setPersonOpen(false); }}
+        />
+      )}
     </>
   );
 }
@@ -1204,6 +1252,25 @@ function Overview({
     fetchProjectFacts(project.code).then(setФакты).catch(() => { setФакты(null); });
   }, [project.code, заводитСмету]);
   const действие = факты === null ? null : nextAction(факты);
+  /* Вход заказчику выдаётся прямо отсюда (этап Э8, ДР-11): лист «Новый
+     человек» открывается с ролью «Заказчик» и заказчиком объекта. Строка
+     стоит, пока вход не выдан, в каком бы месте пути ни был объект: выдать
+     вход можно в любой день, и пункт очереди «заказчику не выдан вход»
+     ведёт сюда. */
+  const [выдача, setВыдача] = useState<{ клиенты: readonly ClientRow[]; заказчик: string } | null>(null);
+  const [выдачаИдёт, setВыдачаИдёт] = useState(false);
+  const [выдачаОтказ, setВыдачаОтказ] = useState<string | null>(null);
+  const [ссылкаЗаказчику, setСсылкаЗаказчику] = useState<{ имя: string; адрес: string } | null>(null);
+  const закрытьВыдачу = useCallback(() => { setВыдача(null); setВыдачаОтказ(null); }, []);
+  const открытьВыдачу = (): void => {
+    fetchClients()
+      .then((клиенты) => {
+        const свой = клиенты.find((клиент) => клиент.code === project.client.code);
+        setВыдача({ клиенты, заказчик: свой?.id ?? "" });
+      })
+      .catch((cause: unknown) => { setВыдачаОтказ(errorMessage(cause)); });
+  };
+  const выдатьВход = выдаётВход && факты !== null && !факты.clientAccess;
   /* Этапы графика читаются здесь, а не приходят со сводкой: в сводке нет
      принятой доли этапа (она стоит двух выборок на объект и на портфеле не
      нужна), а перечень без неё называл бы заявленное принятым. */
@@ -1265,6 +1332,10 @@ function Overview({
               </p>
               {действие.next.key === "clientAccess" && !выдаётВход ? (
                 <span className="t-sm t-muted">Вход выдаёт руководитель в настройках</span>
+              ) : действие.next.key === "clientAccess" ? (
+                <button type="button" className="btn btn--primary" onClick={открытьВыдачу}>
+                  Выдать вход заказчику
+                </button>
               ) : (
                 <button
                   type="button"
@@ -1276,7 +1347,51 @@ function Overview({
               )}
             </div>
           )}
+          {выдатьВход && действие.next?.key !== "clientAccess" && (
+            <div className="nextstep__step">
+              <p className="t-sm">
+                <span className="t-muted">Вход заказчику: </span>
+                <span className="nextstep__label">не выдан</span>
+              </p>
+              <button type="button" className="btn btn--secondary" onClick={открытьВыдачу}>
+                Выдать вход заказчику
+              </button>
+            </div>
+          )}
+          {выдачаОтказ !== null && выдача === null && <p className="field__error" role="alert">{выдачаОтказ}</p>}
+          {ссылкаЗаказчику !== null && (
+            <ВыданнаяСсылка
+              имя={ссылкаЗаказчику.имя}
+              адрес={ссылкаЗаказчику.адрес}
+              onHide={() => { setСсылкаЗаказчику(null); }}
+            />
+          )}
         </section>
+      )}
+      {выдача !== null && (
+        <>
+          <button type="button" className="scrim" aria-label="Закрыть" onClick={закрытьВыдачу} />
+          <InviteSheet
+            clients={выдача.клиенты}
+            busy={выдачаИдёт}
+            error={выдачаОтказ}
+            роль="CLIENT"
+            заказчик={выдача.заказчик}
+            onClose={закрытьВыдачу}
+            onSave={(input) => {
+              setВыдачаИдёт(true);
+              setВыдачаОтказ(null);
+              invitePerson(input)
+                .then((выдано) => {
+                  setСсылкаЗаказчику({ имя: input.name, адрес: адресСсылки(выдано.token) });
+                  setВыдача(null);
+                  return fetchProjectFacts(project.code).then(setФакты);
+                })
+                .catch((cause: unknown) => { setВыдачаОтказ(errorMessage(cause)); })
+                .finally(() => { setВыдачаИдёт(false); });
+            }}
+          />
+        </>
       )}
 
       {/* Обложка объекта первым блоком: карточку открывают, чтобы вспомнить,

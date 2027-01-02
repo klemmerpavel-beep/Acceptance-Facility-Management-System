@@ -2,7 +2,7 @@ import { useState } from "react";
 import { завести } from "./verbs.js";
 import { looksLikeCompany } from "@priyomka/domain";
 import type { ClientRow, WorkerRow } from "@priyomka/contracts";
-import { createClient, createWorker, errorMessage, fetchClients, fetchWorkers } from "./api.js";
+import { createClient, createWorker, errorMessage, fetchClients, fetchWorkers, OfflineError } from "./api.js";
 import { useModalDialog } from "./modal.js";
 
 /**
@@ -65,7 +65,20 @@ export function NewContactSheet({
 
     void заведено
       .then((next) => { onCreated({ ...next, name: name.trim(), kind: kind === "client" ? "client" : "worker" }); })
-      .catch((cause: unknown) => { setError(errorMessage(cause)); })
+      .catch((cause: unknown) => {
+        const msg = errorMessage(cause);
+        if (cause instanceof OfflineError) {
+          setError("Нет связи с сервером. Проверьте интернет и повторите.");
+        } else if (msg.includes("403") || msg.includes("401")) {
+          setError("Нет прав для добавления контакта. Обратитесь к руководителю.");
+        } else if (msg.includes("код") || msg.includes("Код")) {
+          setError("Этот код уже занят. Придумайте другой.");
+        } else if (msg.includes("уже") || msg.includes("повтор")) {
+          setError("Такой контакт уже есть в справочнике.");
+        } else {
+          setError(msg);
+        }
+      })
       .finally(() => { setBusy(false); });
   };
 
