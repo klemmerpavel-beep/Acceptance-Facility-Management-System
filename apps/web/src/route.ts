@@ -38,7 +38,7 @@ export type Маршрут =
   | { kind: "section"; section: Section; отбор?: ОтборАдреса }
   | { kind: "project"; code: string; tab: Вкладка; отбор?: ОтборАдреса };
 
-const РАЗДЕЛЫ: readonly string[] = [...SECTIONS.map((item) => item.key), "settings", "roadmap", "documents", "contacts"];
+const РАЗДЕЛЫ: readonly string[] = [...SECTIONS.map((item) => item.key), "settings", "roadmap", "documents", "contacts", "home"];
 /** Тот же вид кода, что у контракта: латинская буква, дефис, до четырёх цифр. */
 const ОБЪЕКТ = /^([A-Z]-\d{1,4})(?:\/([a-z]+))?$/u;
 
